@@ -1,20 +1,20 @@
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from typing import Optional
 import sqlite3
 from datetime import datetime
 
-# Inicjalizacja frameworka serwera webowego (Week 3)
+#inicjalizacja frameworka serwera webowego (Week 3)
 app = FastAPI(title="Virtual Pet Companion API")
 DB_NAME = "tamagotchi.db"
 
-# --- WEEK 5: Parsowanie, walidacja zakresu 0-100 oraz wyliczanie kondycji (condition) ---
+#parsowanie, walidacja zakresu 0-100 oraz wyliczanie kondycji (condition) ---
 def clamp_stat(value: int) -> int:
-    """Pilnuje zakresu 0-100 dla pojedynczej statystyki zwierzaka."""
     return max(0, min(100, int(value)))
 
 def calculate_condition(health: int, hunger: int, mood: int) -> str:
-    """Wylicza ogólny stan (condition) zwierzaka: CRITICAL, STARVING, SAD, HAPPY, NORMAL."""
+    #wyliczanie stanu zwierzaka
     if health <= 30:
         return "CRITICAL"
     elif hunger >= 80:
@@ -26,12 +26,12 @@ def calculate_condition(health: int, hunger: int, mood: int) -> str:
     else:
         return "NORMAL"
 
-# --- WEEK 3: Połączenie z bazą danych i definicja schematu (health, hunger, mood + event logs) ---
+#połączenie z bazą danych i definicja schematu (health, hunger, mood + event logs) ---
 def init_db():
     conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
     
-    # Schemat tabeli ze statystykami zwierzaka (health, hunger, mood, condition)
+    #schemat tabeli ze statystykami zwierzaka (health, hunger, mood, condition)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS pet_stats (
             id INTEGER PRIMARY KEY,
@@ -44,13 +44,13 @@ def init_db():
         )
     """)
     
-    # Migracja istniejącej bazy danych (dodanie kolumny condition, jeśli brakuje)
+    #migracja istniejącej bazy danych (dodanie kolumny condition, jeśli brakuje)
     cursor.execute("PRAGMA table_info(pet_stats)")
     existing_columns = [column[1] for column in cursor.fetchall()]
     if "condition" not in existing_columns:
         cursor.execute("ALTER TABLE pet_stats ADD COLUMN condition TEXT NOT NULL DEFAULT 'NORMAL'")
     
-    # Schemat tabeli z historią zdarzeń (event logs)
+    #schemat tabeli z historią zdarzeń (event logs)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS event_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -98,6 +98,11 @@ class PetUpdateRequest(BaseModel):
 
 # --- WEEK 4: Endpointy REST API do odczytu i aktualizacji stanu ---
 
+# endpoint zwracający stronę główną dashboardu (Week 6)
+@app.get("/")
+def serve_dashboard():
+    return FileResponse("index.html")
+
 @app.get("/api/pet")
 def get_pet_state():
     """Endpoint GET do odczytu aktualnych statystyk zwierzaka."""
@@ -132,7 +137,7 @@ def update_pet_state(update: PetUpdateRequest):
         conn.close()
         raise HTTPException(status_code=404, detail="Pet not found")
     
-    # Week 5: Parsowanie i walidacja przychodzących statystyk (zakres 0-100) oraz wyliczanie condition
+    # walidacja przychodzących statystyk (zakres 0-100) oraz wyliczanie condition
     raw_health = update.health if update.health is not None else current["health"]
     raw_hunger = update.hunger if update.hunger is not None else current["hunger"]
     raw_mood = update.mood if update.mood is not None else current["mood"]
