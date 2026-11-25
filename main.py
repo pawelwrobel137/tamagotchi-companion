@@ -59,6 +59,30 @@ def init_db():
             timestamp TEXT NOT NULL
         )
     """)
+
+    # --- WEEK 7: Tabela kolejki komend opieki (Feed, Play, Sleep) dla klienta zewnętrznego ---
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS command_queue (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            command TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            created_at TEXT NOT NULL
+        )
+    """)
+
+    # --- WEEK 8: Prosta tabela użytkowników do logowania i rejestracji ---
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT UNIQUE NOT NULL,
+            password TEXT NOT NULL
+        )
+    """)
+    # domyślne konto studenckie: login admin, hasło 123
+    cursor.execute("""
+        INSERT OR IGNORE INTO users (username, password)
+        VALUES ('admin', '123')
+    """)
     
     # Stworzenie zwierzaka ze startowymi statystykami, jeśli baza jest pusta
     cursor.execute("SELECT COUNT(*) FROM pet_stats")
@@ -89,19 +113,29 @@ def init_db():
 # Uruchomienie bazy przy starcie serwera
 init_db()
 
-# Struktura zapytania JSON do aktualizacji stanu zwierzaka
+# Modele zapytań JSON (Pydantic)
 class PetUpdateRequest(BaseModel):
     health: Optional[int] = None
     hunger: Optional[int] = None
     mood: Optional[int] = None
     action: Optional[str] = "REMOTE_CARE_COMMAND"
 
-# --- WEEK 4: Endpointy REST API do odczytu i aktualizacji stanu ---
+class CommandRequest(BaseModel):
+    command: str
 
-# endpoint zwracający stronę główną dashboardu (Week 6)
+class RenameRequest(BaseModel):
+    name: str
+
+class AuthRequest(BaseModel):
+    username: str
+    password: str
+
+# --- WEEK 6: Widok głównego dashboardu webowego ---
 @app.get("/")
 def serve_dashboard():
     return FileResponse("index.html")
+
+# --- WEEK 4 & 5: Endpointy REST API do odczytu i aktualizacji stanu ---
 
 @app.get("/api/pet")
 def get_pet_state():
@@ -189,3 +223,120 @@ def get_event_logs():
     logs = [dict(row) for row in cursor.fetchall()]
     conn.close()
     return {"event_logs": logs}
+
+# --- WEEK 7: Kolejkowanie akcji opieki (Feed, Play, Sleep) z dashboardu dla ESP32 ---
+
+@app.post("/api/commands")
+def queue_care_command(req: CommandRequest):
+    """Dodaje akcję (FEED, PLAY, SLEEP) z dashboardu WWW do kolejki w bazie danych."""
+    cmd = req.command.strip().upper()
+    if cmd not in ["FEED", "PLAY", "SLEEP"]:
+        raise HTTPException(status_code=400, detail="Unsupported command")
+
+    now = datetime.now().isoformat()
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        INSERT INTO command_queue (command, status, created_at)
+        VALUES (?, 'PENDING', ?)
+    """, (cmd, now))
+
+    cursor.execute("""
+        INSERT INTO event_logs (event_type, description, timestamp)
+        VALUES ('REMOTE_CARE_QUEUED', ?, ?)
+    """, (f"User queued {cmd} action from web dashboard", now))
+
+    conn.commit()
+    conn.close()
+    return {"status": "success", "queued_command": cmd}
+
+@app.get("/api/commands")
+def get_pending_commands():
+    """Zwraca listę oczekujących komend w kolejce (do podglądu na stronie WWW)."""
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM command_queue WHERE status = 'PENDING' ORDER BY id ASC")
+    pending = [dict(row) for row in cursor.fetchall()]
+    conn.close()
+    return {"pending_commands": pending}
+
+@app.post("/api/commands/fetch")
+def fetch_commands_for_client():
+    """Endpoint dla klienta zewnętrznego (ESP32 / mock_decay.py) pobierający i oznaczający komendy jako wykonane."""
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+
+    cursor.execute("SELECT id, command FROM command_queue WHERE status = 'PENDING' ORDER BY id ASC")
+    rows = cursor.fetchall()
+    commands = [row["command"] for row in rows]
+
+    if rows:
+        cursor.execute("UPDATE command_queue SET status = 'EXECUTED' WHERE status = 'PENDING'")
+        conn.commit()
+
+    conn.close()
+    return {"commands": commands}
+
+# --- WEEK 8: Logowanie/rejestracja użytkownika oraz zmiana imienia zwierzaka ---
+
+@app.post("/api/login")
+def login_user(auth: AuthRequest):
+    """Proste logowanie użytkownika (domyślnie: admin / 123)."""
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id FROM users WHERE username = ? AND password = ?",
+        (auth.username.strip(), auth.password)
+    )
+    user = cursor.fetchone()
+    conn.close()
+
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    return {"status": "success", "username": auth.username.strip()}
+
+@app.post("/api/register")
+def register_user(auth: AuthRequest):
+    """Prosta rejestracja nowego użytkownika w bazie SQLite."""
+    username = auth.username.strip()
+    if not username or not auth.password:
+        raise HTTPException(status_code=400, detail="Username and password required")
+
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "INSERT INTO users (username, password) VALUES (?, ?)",
+            (username, auth.password)
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.close()
+        raise HTTPException(status_code=400, detail="User already exists")
+
+    conn.close()
+    return {"status": "success", "username": username}
+
+@app.post("/api/pet/rename")
+def rename_pet(req: RenameRequest):
+    """Zmiana imienia zwierzaka z poziomu dashboardu (Week 8)."""
+    new_name = req.name.strip()
+    if not new_name:
+        raise HTTPException(status_code=400, detail="Pet name cannot be empty")
+
+    now = datetime.now().isoformat()
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+
+    cursor.execute("UPDATE pet_stats SET name = ?, last_updated = ? WHERE id = 1", (new_name, now))
+    cursor.execute("""
+        INSERT INTO event_logs (event_type, description, timestamp)
+        VALUES ('PET_RENAME', ?, ?)
+    """, (f"Changed pet name to '{new_name}'", now))
+
+    conn.commit()
+    conn.close()
+    return {"status": "success", "name": new_name}
