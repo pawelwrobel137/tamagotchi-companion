@@ -1,6 +1,6 @@
 # Web Companion Application for Virtual Pet (Tamagotchi)
 
-## 1. Project Concept (Brainstorming)
+## 1. Project Concept 
 A web-based companion application designed to monitor, manage, and interact with a virtual pet. The application exposes a REST API to synchronize the pet's state (health, hunger, mood) and historical event logs between a web dashboard and an external hardware client.
 
 ## 2. Microcontroller & Sensors Research
