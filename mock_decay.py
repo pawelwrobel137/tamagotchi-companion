@@ -2,98 +2,128 @@ import time
 import requests
 
 BASE_URL = "http://127.0.0.1:8000"
-UPDATE_URL = f"{BASE_URL}/api/pet/update"
-FETCH_COMMANDS_URL = f"{BASE_URL}/api/commands/fetch"
+SYNC_URL = f"{BASE_URL}/api/esp32/sync"
 TICK_INTERVAL_SECONDS = 5
 
-# Lokalne statystyki trzymane w pamięci (symulacja pamięci RAM mikrokontrolera ESP32)
-local_pet_stats = {
-    "health": 100,
-    "hunger": 20,
-    "mood": 90
+# Lokalne statystyki dokładnie takie jak w klasie Tamagotchi w main.cpp (ESP32)
+# 100 = najedzony/pełny/super, 0 = pusto/krytycznie
+local_pet = {
+    "hunger": 100,       # glod
+    "hydration": 100,    # nawodnienie
+    "happiness": 100,    # szczescie
+    "energy": 100,       # energia
+    "is_sleeping": False,
+    "age": 0,
+    "feeds_count": 0,
+    "drinks_count": 0,
+    "plays_count": 0,
+    "sleeps_count": 0,
+    "temperature": 24.5,
+    "light": 2100,
+    "too_cold": False,
+    "too_hot": False,
 }
 
 
-def apply_remote_command(cmd: str):
-    """Wykonuje zdalną komendę opieki (FEED, PLAY, SLEEP) pobraną z kolejki serwera (Week 7)."""
-    if cmd == "FEED":
-        local_pet_stats["hunger"] = max(0, local_pet_stats["hunger"] - 30)
-        local_pet_stats["mood"] = min(100, local_pet_stats["mood"] + 5)
-    elif cmd == "PLAY":
-        local_pet_stats["mood"] = min(100, local_pet_stats["mood"] + 25)
-        local_pet_stats["hunger"] = min(100, local_pet_stats["hunger"] + 5)
-    elif cmd == "SLEEP":
-        local_pet_stats["health"] = min(100, local_pet_stats["health"] + 20)
-        local_pet_stats["mood"] = min(100, local_pet_stats["mood"] + 10)
+def recalc_mood():
+    """Ten sam wzór co na ESP32: (glod + nawodnienie + energia + szczescie * 2) // 5."""
+    return (
+        local_pet["hunger"]
+        + local_pet["hydration"]
+        + local_pet["energy"]
+        + local_pet["happiness"] * 2
+    ) // 5
 
+
+def apply_remote_command(cmd: str) -> str:
+    """Wykonuje zdalną komendę opieki dokładnie według logiki ESP32 (main.cpp)."""
+    if cmd == "SLEEP":
+        local_pet["is_sleeping"] = not local_pet["is_sleeping"]
+        if local_pet["is_sleeping"]:
+            local_pet["sleeps_count"] += 1
+        return "ESP32_EXECUTED_SLEEP"
+
+    # Tak jak na ESP32: gdy stworek śpi, inne akcje są zablokowane
+    if local_pet["is_sleeping"]:
+        print(f"[ESP32] ZZZ... Pominięto komendę {cmd}, ponieważ zwierzak śpi.")
+        return "ESP32_SLEEPING_BLOCKED"
+
+    if cmd == "FEED":
+        local_pet["hunger"] = min(100, local_pet["hunger"] + 20)
+        local_pet["feeds_count"] += 1
+    elif cmd == "WATER":
+        local_pet["hydration"] = min(100, local_pet["hydration"] + 20)
+        local_pet["drinks_count"] += 1
+    elif cmd == "PLAY":
+        local_pet["happiness"] = min(100, local_pet["happiness"] + 20)
+        local_pet["energy"] = max(0, local_pet["energy"] - 10)
+        local_pet["plays_count"] += 1
+    elif cmd == "ICE_CREAM":
+        local_pet["too_hot"] = False
+    elif cmd == "HOT_TEA":
+        local_pet["too_cold"] = False
+
+    return f"ESP32_EXECUTED_{cmd}"
+
+
+def send_sync(action: str = "ESP32_CLOCK_DECAY"):
     payload = {
-        "health": local_pet_stats["health"],
-        "hunger": local_pet_stats["hunger"],
-        "mood": local_pet_stats["mood"],
-        "action": f"ESP32_EXECUTED_{cmd}"
+        **local_pet,
+        "mood": recalc_mood(),
+        "action": action,
     }
-    res = requests.post(UPDATE_URL, json=payload, timeout=5)
-    res.raise_for_status()
-    stats = res.json().get("pet_stats", {})
-    print(
-        f"[ESP32_EXECUTED_{cmd}] Odebrano rozkaz z WWW -> "
-        f"health={stats.get('health')}, hunger={stats.get('hunger')}, "
-        f"mood={stats.get('mood')} | condition={stats.get('condition')}"
-    )
+    response = requests.post(SYNC_URL, json=payload, timeout=5)
+    response.raise_for_status()
+    return response.json()
 
 
 def simulate_esp32_clock():
-    """Symuluje wewnętrzny zegar ESP32 oraz odbieranie komend z kolejki serwera."""
-    print("=== Symulator mikrokontrolera ESP32 (Week 5-8) ===")
-    print(f"Adres docelowy API: {BASE_URL}")
-    print(f"Stan początkowy ESP32: {local_pet_stats}")
+    """Symuluje pracę mikrokontrolera ESP32 (przyspieszony zegar + dwukierunkowa synchronizacja)."""
+    print("=== Symulator mikrokontrolera ESP32 (Dopasowany 1:1 do main.cpp) ===")
+    print(f"Adres docelowy API: {SYNC_URL}")
     print("Naciśnij Ctrl+C, aby zatrzymać symulator.\n")
 
     try:
         while True:
             time.sleep(TICK_INTERVAL_SECONDS)
 
+            # Upływ czasu (przyspieszony względem 1s na ESP32, żeby było od razu widać zmiany na testach)
+            local_pet["age"] += TICK_INTERVAL_SECONDS
+            local_pet["hydration"] = max(0, local_pet["hydration"] - 5)
+            local_pet["hunger"] = max(0, local_pet["hunger"] - 4)
+            local_pet["happiness"] = max(0, local_pet["happiness"] - 3)
+
+            if local_pet["is_sleeping"]:
+                local_pet["energy"] = min(100, local_pet["energy"] + 8)
+            else:
+                local_pet["energy"] = max(0, local_pet["energy"] - 3)
+
             try:
-                # 1. Sprawdzenie, czy w kolejce na serwerze czekają komendy z dashboardu WWW (Week 7)
-                cmd_res = requests.post(FETCH_COMMANDS_URL, timeout=5)
-                if cmd_res.ok:
-                    commands = cmd_res.json().get("commands", [])
-                    for cmd in commands:
-                        apply_remote_command(cmd)
+                data = send_sync("ESP32_CLOCK_DECAY")
+                stats = data.get("pet_stats", {})
+                commands = data.get("commands", [])
 
-                # 2. Pogarszanie statystyk co 5 sekund (zegar ESP32 - Week 5):
-                # - głód +10
-                # - nastrój -5
-                # - przy głodzie >= 80 zdrowie -10
-                local_pet_stats["hunger"] = min(100, local_pet_stats["hunger"] + 10)
-                local_pet_stats["mood"] = max(0, local_pet_stats["mood"] - 5)
-
-                if local_pet_stats["hunger"] >= 80:
-                    local_pet_stats["health"] = max(0, local_pet_stats["health"] - 10)
-
-                payload = {
-                    "health": local_pet_stats["health"],
-                    "hunger": local_pet_stats["hunger"],
-                    "mood": local_pet_stats["mood"],
-                    "action": "ESP32_CLOCK_DECAY"
-                }
-
-                response = requests.post(UPDATE_URL, json=payload, timeout=5)
-                response.raise_for_status()
-                data = response.json()
-                server_stats = data.get("pet_stats", {})
                 print(
-                    f"[ESP32_CLOCK_DECAY] Wysłano raport -> "
-                    f"health={server_stats.get('health')}, "
-                    f"hunger={server_stats.get('hunger')}, "
-                    f"mood={server_stats.get('mood')} | "
-                    f"condition={server_stats.get('condition')}"
+                    f"[ESP32_SYNC] Food={stats.get('hunger')}, Water={stats.get('hydration')}, "
+                    f"Happy={stats.get('happiness')}, Energy={stats.get('energy')}, "
+                    f"Mood={stats.get('mood')} | {stats.get('condition')}"
                 )
+
+                # Wykonujemy wszystkie komendy odebrane w odpowiedzi z serwera
+                for cmd in commands:
+                    action_name = apply_remote_command(cmd)
+                    after = send_sync(action_name).get("pet_stats", {})
+                    print(
+                        f"  -> [{action_name}] Nowy stan: Food={after.get('hunger')}, "
+                        f"Water={after.get('hydration')}, Happy={after.get('happiness')}, "
+                        f"Energy={after.get('energy')}, Sleep={after.get('is_sleeping')}"
+                    )
+
             except requests.exceptions.RequestException as err:
-                print(f"[BŁĄD POŁĄCZENIA ESP32 -> SERWER] Nie udało się połączyć: {err}")
+                print(f"[BŁĄD POŁĄCZENIA ESP32 -> SERWER] {err}")
 
     except KeyboardInterrupt:
-        print("\n[ESP32] Zatrzymano symulator zegara.")
+        print("\n[ESP32] Zatrzymano symulator.")
 
 
 if __name__ == "__main__":

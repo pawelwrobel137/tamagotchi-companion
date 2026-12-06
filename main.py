@@ -1,56 +1,136 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional
 import sqlite3
+import hashlib
+import hmac
+import os
 from datetime import datetime
 
-#inicjalizacja frameworka serwera webowego (Week 3)
+# Inicjalizacja frameworka serwera webowego (Week 3)
 app = FastAPI(title="Virtual Pet Companion API")
 DB_NAME = "tamagotchi.db"
 
-#parsowanie, walidacja zakresu 0-100 oraz wyliczanie kondycji (condition) ---
+# Pozwalamy na połączenia z sieci lokalnej (np. telefon, laptop, ESP32)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# --- Bezpieczne hashowanie haseł z solą (PBKDF2-HMAC-SHA256) ---
+def hash_password(password: str, salt_hex: Optional[str] = None) -> tuple[str, str]:
+    """Tworzy losową sól (jeśli nie podano) i zwraca (salt_hex, hash_hex)."""
+    if salt_hex is None:
+        salt_bytes = os.urandom(16)
+        salt_hex = salt_bytes.hex()
+    else:
+        salt_bytes = bytes.fromhex(salt_hex)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_bytes, 100_000)
+    return salt_hex, dk.hex()
+
+
+def verify_password(password: str, salt_hex: str, stored_hash_hex: str) -> bool:
+    """Weryfikuje hasło użytkownika przy użyciu zapisanej soli i bezpiecznego porównania."""
+    _, computed_hash = hash_password(password, salt_hex)
+    return hmac.compare_digest(computed_hash, stored_hash_hex)
+
+
+# --- Parsowanie, walidacja zakresu 0-100 oraz wyliczanie kondycji (dopasowane do ESP32) ---
 def clamp_stat(value: int) -> int:
     return max(0, min(100, int(value)))
 
-def calculate_condition(health: int, hunger: int, mood: int) -> str:
-    #wyliczanie stanu zwierzaka
-    if health <= 30:
+
+def calculate_mood(hunger: int, hydration: int, energy: int, happiness: int) -> int:
+    """Wzór identyczny jak na ESP32 (main.cpp): (glod + nawodnienie + energia + szczescie * 2) / 5."""
+    return clamp_stat((hunger + hydration + energy + (happiness * 2)) // 5)
+
+
+def calculate_condition(
+    hunger: int,
+    hydration: int,
+    happiness: int,
+    energy: int,
+    mood: int,
+    is_sleeping: bool = False,
+) -> str:
+    """
+    Wylicza ogólny stan zwierzaka zgodnie z logiką ESP32 (gdzie 100 = super/pełny, 0 = pusto/krytycznie).
+    """
+    if mood < 20 or hunger <= 15 or hydration <= 15 or energy <= 10:
         return "CRITICAL"
-    elif hunger >= 80:
+    elif hunger <= 30:
         return "STARVING"
-    elif mood <= 30:
+    elif hydration <= 30:
+        return "THIRSTY"
+    elif is_sleeping:
+        return "SLEEPING"
+    elif mood < 40 or happiness <= 30:
         return "SAD"
-    elif health >= 70 and hunger <= 30 and mood >= 70:
+    elif mood >= 80:
         return "HAPPY"
     else:
         return "NORMAL"
 
-#połączenie z bazą danych i definicja schematu (health, hunger, mood + event logs) ---
+
+# --- Połączenie z bazą danych i definicja schematu (Week 3 - 10) ---
 def init_db():
     conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
-    
-    #schemat tabeli ze statystykami zwierzaka (health, hunger, mood, condition)
+
+    # 1. Tabela ze statystykami zwierzaka (dopasowana 1:1 do klasy Tamagotchi + czujników z ESP32)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS pet_stats (
             id INTEGER PRIMARY KEY,
             name TEXT NOT NULL,
-            health INTEGER NOT NULL,
-            hunger INTEGER NOT NULL,
-            mood INTEGER NOT NULL,
-            condition TEXT NOT NULL DEFAULT 'NORMAL',
+            hunger INTEGER NOT NULL DEFAULT 100,
+            hydration INTEGER NOT NULL DEFAULT 100,
+            happiness INTEGER NOT NULL DEFAULT 100,
+            energy INTEGER NOT NULL DEFAULT 100,
+            mood INTEGER NOT NULL DEFAULT 100,
+            is_sleeping INTEGER NOT NULL DEFAULT 0,
+            age INTEGER NOT NULL DEFAULT 0,
+            feeds_count INTEGER NOT NULL DEFAULT 0,
+            drinks_count INTEGER NOT NULL DEFAULT 0,
+            plays_count INTEGER NOT NULL DEFAULT 0,
+            sleeps_count INTEGER NOT NULL DEFAULT 0,
+            temperature REAL NOT NULL DEFAULT 25.0,
+            light INTEGER NOT NULL DEFAULT 2000,
+            too_cold INTEGER NOT NULL DEFAULT 0,
+            too_hot INTEGER NOT NULL DEFAULT 0,
+            condition TEXT NOT NULL DEFAULT 'HAPPY',
             last_updated TEXT NOT NULL
         )
     """)
-    
-    #migracja istniejącej bazy danych (dodanie kolumny condition, jeśli brakuje)
+
+    # Bezpieczna migracja starej bazy danych z poprzednich tygodni (dodanie brakujących kolumn)
     cursor.execute("PRAGMA table_info(pet_stats)")
-    existing_columns = [column[1] for column in cursor.fetchall()]
-    if "condition" not in existing_columns:
-        cursor.execute("ALTER TABLE pet_stats ADD COLUMN condition TEXT NOT NULL DEFAULT 'NORMAL'")
-    
-    #schemat tabeli z historią zdarzeń (event logs)
+    existing_pet_cols = [column[1] for column in cursor.fetchall()]
+    pet_migrations = [
+        ("hydration", "INTEGER NOT NULL DEFAULT 100"),
+        ("happiness", "INTEGER NOT NULL DEFAULT 100"),
+        ("energy", "INTEGER NOT NULL DEFAULT 100"),
+        ("is_sleeping", "INTEGER NOT NULL DEFAULT 0"),
+        ("age", "INTEGER NOT NULL DEFAULT 0"),
+        ("feeds_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("drinks_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("plays_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("sleeps_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("temperature", "REAL NOT NULL DEFAULT 25.0"),
+        ("light", "INTEGER NOT NULL DEFAULT 2000"),
+        ("too_cold", "INTEGER NOT NULL DEFAULT 0"),
+        ("too_hot", "INTEGER NOT NULL DEFAULT 0"),
+        ("condition", "TEXT NOT NULL DEFAULT 'HAPPY'"),
+    ]
+    for col_name, col_def in pet_migrations:
+        if col_name not in existing_pet_cols:
+            cursor.execute(f"ALTER TABLE pet_stats ADD COLUMN {col_name} {col_def}")
+
+    # 2. Tabela z historią zdarzeń (event logs)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS event_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -60,7 +140,7 @@ def init_db():
         )
     """)
 
-    # --- WEEK 7: Tabela kolejki komend opieki (Feed, Play, Sleep) dla klienta zewnętrznego ---
+    # 3. Tabela kolejki komend opieki z dashboardu dla ESP32
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS command_queue (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,148 +150,303 @@ def init_db():
         )
     """)
 
-    # --- WEEK 8: Prosta tabela użytkowników do logowania i rejestracji ---
+    # 4. Tabela użytkowników z szyfrowaniem hasła (hash PBKDF2-SHA256 + losowa sól)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             username TEXT UNIQUE NOT NULL,
-            password TEXT NOT NULL
+            password_hash TEXT NOT NULL,
+            salt TEXT NOT NULL
         )
     """)
-    # domyślne konto studenckie: login admin, hasło 123
-    cursor.execute("""
-        INSERT OR IGNORE INTO users (username, password)
-        VALUES ('admin', '123')
-    """)
-    
-    # Stworzenie zwierzaka ze startowymi statystykami, jeśli baza jest pusta
+
+    # Migracja starej tabeli users z Week 8 (gdzie była kolumna plain-text `password`)
+    cursor.execute("PRAGMA table_info(users)")
+    existing_user_cols = [column[1] for column in cursor.fetchall()]
+    if "password_hash" not in existing_user_cols or "salt" not in existing_user_cols:
+        if "password_hash" not in existing_user_cols:
+            cursor.execute("ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''")
+        if "salt" not in existing_user_cols:
+            cursor.execute("ALTER TABLE users ADD COLUMN salt TEXT NOT NULL DEFAULT ''")
+        if "password" in existing_user_cols:
+            cursor.execute("SELECT id, password FROM users WHERE password_hash = '' OR salt = ''")
+            old_users = cursor.fetchall()
+            for uid, plain_pw in old_users:
+                salt_hex, pw_hash = hash_password(plain_pw or "123")
+                cursor.execute(
+                    "UPDATE users SET password_hash = ?, salt = ?, password = '' WHERE id = ?",
+                    (pw_hash, salt_hex, uid),
+                )
+
+    # Domyślne konto: login admin, hasło 123 (zapisane bezpiecznie jako hash + sól)
+    cursor.execute("SELECT id FROM users WHERE username = 'admin'")
+    if cursor.fetchone() is None:
+        salt_hex, pw_hash = hash_password("123")
+        if "password" in existing_user_cols:
+            cursor.execute(
+                "INSERT INTO users (username, password, password_hash, salt) VALUES ('admin', '', ?, ?)",
+                (pw_hash, salt_hex),
+            )
+        else:
+            cursor.execute(
+                "INSERT INTO users (username, password_hash, salt) VALUES ('admin', ?, ?)",
+                (pw_hash, salt_hex),
+            )
+
+    # Stworzenie zwierzaka ze startowymi statystykami zgodnymi z ESP32 (wszystko = 100)
     cursor.execute("SELECT COUNT(*) FROM pet_stats")
     if cursor.fetchone()[0] == 0:
         now = datetime.now().isoformat()
-        initial_condition = calculate_condition(100, 20, 90)
         cursor.execute("""
-            INSERT INTO pet_stats (id, name, health, hunger, mood, condition, last_updated)
-            VALUES (1, 'TamaBot', 100, 20, 90, ?, ?)
-        """, (initial_condition, now))
+            INSERT INTO pet_stats (
+                id, name, hunger, hydration, happiness, energy, mood,
+                is_sleeping, age, feeds_count, drinks_count, plays_count, sleeps_count,
+                temperature, light, too_cold, too_hot, condition, last_updated
+            )
+            VALUES (1, 'TamaBot', 100, 100, 100, 100, 100, 0, 0, 0, 0, 0, 0, 25.0, 2000, 0, 0, 'HAPPY', ?)
+        """, (now,))
         cursor.execute("""
             INSERT INTO event_logs (event_type, description, timestamp)
-            VALUES ('SYSTEM_INIT', 'Initialized virtual pet with default stats.', ?)
+            VALUES ('SYSTEM_INIT', 'Initialized virtual pet synced with ESP32 schema.', ?)
         """, (now,))
-    else:
-        # Synchronizacja pola condition dla istniejącego rekordu zwierzaka
-        cursor.execute("SELECT health, hunger, mood FROM pet_stats WHERE id = 1")
-        row = cursor.fetchone()
-        if row:
-            synced_condition = calculate_condition(
-                clamp_stat(row[0]), clamp_stat(row[1]), clamp_stat(row[2])
-            )
-            cursor.execute("UPDATE pet_stats SET condition = ? WHERE id = 1", (synced_condition,))
-        
+
     conn.commit()
     conn.close()
+
 
 # Uruchomienie bazy przy starcie serwera
 init_db()
 
-# Modele zapytań JSON (Pydantic)
+
+# --- Modele zapytań JSON (Pydantic) ---
 class PetUpdateRequest(BaseModel):
-    health: Optional[int] = None
-    hunger: Optional[int] = None
-    mood: Optional[int] = None
-    action: Optional[str] = "REMOTE_CARE_COMMAND"
+    # Pola dopasowane do ESP32 (main.cpp)
+    hunger: Optional[int] = None        # glod (0-100, 100 = najedzony)
+    hydration: Optional[int] = None     # nawodnienie (0-100)
+    happiness: Optional[int] = None     # szczescie (0-100)
+    energy: Optional[int] = None        # energia (0-100)
+    mood: Optional[int] = None          # nastroj (0-100)
+    is_sleeping: Optional[bool] = None  # spi
+    age: Optional[int] = None           # wiek w sekundach
+    feeds_count: Optional[int] = None
+    drinks_count: Optional[int] = None
+    plays_count: Optional[int] = None
+    sleeps_count: Optional[int] = None
+    temperature: Optional[float] = None # DS18B20 (°C)
+    light: Optional[int] = None         # LDR (0-4095)
+    too_cold: Optional[bool] = None     # za_zimno
+    too_hot: Optional[bool] = None      # za_cieplo
+    action: Optional[str] = "ESP32_SYNC"
+
 
 class CommandRequest(BaseModel):
     command: str
 
+
 class RenameRequest(BaseModel):
     name: str
+
 
 class AuthRequest(BaseModel):
     username: str
     password: str
 
-# --- WEEK 6: Widok głównego dashboardu webowego ---
+
+class AccountUpdateRequest(BaseModel):
+    current_username: str
+    current_password: str
+    new_username: Optional[str] = None
+    new_password: Optional[str] = None
+
+
+# Lista wspieranych akcji opieki (dokładnie jak w menu ESP32!)
+SUPPORTED_COMMANDS = ["FEED", "WATER", "PLAY", "SLEEP", "ICE_CREAM", "HOT_TEA"]
+
+
+def check_esp32_online(last_updated_iso: str, timeout_seconds: int = 20) -> bool:
+    """Sprawdza, czy ESP32 wysłało aktualizację w ciągu ostatnich 20 sekund (Week 9)."""
+    try:
+        last_dt = datetime.fromisoformat(last_updated_iso)
+        return (datetime.now() - last_dt).total_seconds() <= timeout_seconds
+    except ValueError:
+        return False
+
+
+def format_pet_response(row: sqlite3.Row) -> dict:
+    """Konwertuje wiersz z tabeli pet_stats na spójny słownik JSON."""
+    data = dict(row)
+    hunger = clamp_stat(data.get("hunger", 100))
+    hydration = clamp_stat(data.get("hydration", 100))
+    happiness = clamp_stat(data.get("happiness", 100))
+    energy = clamp_stat(data.get("energy", 100))
+    is_sleeping = bool(data.get("is_sleeping", 0))
+    mood = calculate_mood(hunger, hydration, energy, happiness)
+    condition = calculate_condition(hunger, hydration, happiness, energy, mood, is_sleeping)
+
+    return {
+        "id": data["id"],
+        "name": data["name"],
+        "hunger": hunger,
+        "hydration": hydration,
+        "happiness": happiness,
+        "energy": energy,
+        "mood": mood,
+        "is_sleeping": is_sleeping,
+        "age": int(data.get("age", 0)),
+        "feeds_count": int(data.get("feeds_count", 0)),
+        "drinks_count": int(data.get("drinks_count", 0)),
+        "plays_count": int(data.get("plays_count", 0)),
+        "sleeps_count": int(data.get("sleeps_count", 0)),
+        "temperature": round(float(data.get("temperature", 25.0)), 1),
+        "light": int(data.get("light", 2000)),
+        "too_cold": bool(data.get("too_cold", 0)),
+        "too_hot": bool(data.get("too_hot", 0)),
+        "condition": condition,
+        "last_updated": data["last_updated"],
+        "esp32_online": check_esp32_online(data["last_updated"]),
+    }
+
+
+# --- Widok głównego dashboardu webowego ---
 @app.get("/")
 def serve_dashboard():
     return FileResponse("index.html")
 
-# --- WEEK 4 & 5: Endpointy REST API do odczytu i aktualizacji stanu ---
 
+# --- Endpointy REST API do odczytu i aktualizacji stanu ---
 @app.get("/api/pet")
 def get_pet_state():
-    """Endpoint GET do odczytu aktualnych statystyk zwierzaka."""
+    """Endpoint GET do odczytu aktualnych statystyk zwierzaka i czujników."""
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM pet_stats WHERE id = 1")
     pet = cursor.fetchone()
     conn.close()
-    
+
     if not pet:
         raise HTTPException(status_code=404, detail="Pet not found")
-    
-    pet_data = dict(pet)
-    pet_data["condition"] = calculate_condition(
-        clamp_stat(pet_data["health"]),
-        clamp_stat(pet_data["hunger"]),
-        clamp_stat(pet_data["mood"])
-    )
-    return pet_data
 
-@app.post("/api/pet/update")
-def update_pet_state(update: PetUpdateRequest):
-    """Endpoint POST do aktualizacji statystyk zwierzaka i zapisu w event logs."""
+    return format_pet_response(pet)
+
+
+def _apply_pet_update(update: PetUpdateRequest, fetch_pending_commands: bool = False) -> dict:
+    """Wspólna logika aktualizacji bazy dla /api/pet/update oraz /api/esp32/sync."""
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
-    
+
     cursor.execute("SELECT * FROM pet_stats WHERE id = 1")
     current = cursor.fetchone()
     if not current:
         conn.close()
         raise HTTPException(status_code=404, detail="Pet not found")
-    
-    # walidacja przychodzących statystyk (zakres 0-100) oraz wyliczanie condition
-    raw_health = update.health if update.health is not None else current["health"]
-    raw_hunger = update.hunger if update.hunger is not None else current["hunger"]
-    raw_mood = update.mood if update.mood is not None else current["mood"]
-    
-    new_health = clamp_stat(raw_health)
-    new_hunger = clamp_stat(raw_hunger)
-    new_mood = clamp_stat(raw_mood)
-    new_condition = calculate_condition(new_health, new_hunger, new_mood)
-    action_type = (update.action or "REMOTE_CARE_COMMAND").strip() or "REMOTE_CARE_COMMAND"
+
+    new_hunger = clamp_stat(update.hunger if update.hunger is not None else current["hunger"])
+    new_hydration = clamp_stat(update.hydration if update.hydration is not None else current["hydration"])
+    new_happiness = clamp_stat(update.happiness if update.happiness is not None else current["happiness"])
+    new_energy = clamp_stat(update.energy if update.energy is not None else current["energy"])
+    new_sleeping = bool(update.is_sleeping) if update.is_sleeping is not None else bool(current["is_sleeping"])
+
+    new_mood = (
+        clamp_stat(update.mood)
+        if update.mood is not None
+        else calculate_mood(new_hunger, new_hydration, new_energy, new_happiness)
+    )
+    new_condition = calculate_condition(
+        new_hunger, new_hydration, new_happiness, new_energy, new_mood, new_sleeping
+    )
+
+    new_age = max(0, int(update.age)) if update.age is not None else int(current["age"])
+    new_feeds = max(0, int(update.feeds_count)) if update.feeds_count is not None else int(current["feeds_count"])
+    new_drinks = max(0, int(update.drinks_count)) if update.drinks_count is not None else int(current["drinks_count"])
+    new_plays = max(0, int(update.plays_count)) if update.plays_count is not None else int(current["plays_count"])
+    new_sleeps = max(0, int(update.sleeps_count)) if update.sleeps_count is not None else int(current["sleeps_count"])
+
+    new_temp = round(float(update.temperature), 1) if update.temperature is not None else float(current["temperature"])
+    new_light = int(update.light) if update.light is not None else int(current["light"])
+    new_too_cold = bool(update.too_cold) if update.too_cold is not None else bool(current["too_cold"])
+    new_too_hot = bool(update.too_hot) if update.too_hot is not None else bool(current["too_hot"])
+
+    action_type = (update.action or "ESP32_SYNC").strip() or "ESP32_SYNC"
     now = datetime.now().isoformat()
-    
+
+    # Zapisujemy log w event_logs tylko gdy coś realnie się zmieniło lub gdy to akcja opieki
+    stats_changed = (
+        new_hunger != current["hunger"]
+        or new_hydration != current["hydration"]
+        or new_happiness != current["happiness"]
+        or new_energy != current["energy"]
+        or int(new_sleeping) != int(current["is_sleeping"])
+        or new_condition != current["condition"]
+        or action_type not in ("ESP32_SYNC", "ESP32_CLOCK_DECAY")
+    )
+
     cursor.execute("""
         UPDATE pet_stats
-        SET health = ?, hunger = ?, mood = ?, condition = ?, last_updated = ?
+        SET hunger = ?, hydration = ?, happiness = ?, energy = ?, mood = ?,
+            is_sleeping = ?, age = ?, feeds_count = ?, drinks_count = ?,
+            plays_count = ?, sleeps_count = ?, temperature = ?, light = ?,
+            too_cold = ?, too_hot = ?, condition = ?, last_updated = ?
         WHERE id = 1
-    """, (new_health, new_hunger, new_mood, new_condition, now))
-    
-    log_desc = (
-        f"Stats updated -> health: {new_health}, hunger: {new_hunger}, "
-        f"mood: {new_mood}, condition: {new_condition}"
-    )
-    cursor.execute("""
-        INSERT INTO event_logs (event_type, description, timestamp)
-        VALUES (?, ?, ?)
-    """, (action_type, log_desc, now))
-    
+    """, (
+        new_hunger, new_hydration, new_happiness, new_energy, new_mood,
+        int(new_sleeping), new_age, new_feeds, new_drinks,
+        new_plays, new_sleeps, new_temp, new_light,
+        int(new_too_cold), int(new_too_hot), new_condition, now
+    ))
+
+    if stats_changed:
+        log_desc = (
+            f"Food: {new_hunger}, Water: {new_hydration}, Happy: {new_happiness}, "
+            f"Energy: {new_energy}, Mood: {new_mood} | {new_condition}"
+            f"{' (Sleeping)' if new_sleeping else ''}"
+        )
+        cursor.execute("""
+            INSERT INTO event_logs (event_type, description, timestamp)
+            VALUES (?, ?, ?)
+        """, (action_type, log_desc, now))
+
+    commands = []
+    if fetch_pending_commands:
+        cursor.execute("SELECT id, command FROM command_queue WHERE status = 'PENDING' ORDER BY id ASC")
+        rows = cursor.fetchall()
+        commands = [row["command"] for row in rows]
+        if rows:
+            cursor.execute("UPDATE command_queue SET status = 'EXECUTED' WHERE status = 'PENDING'")
+
     conn.commit()
+    cursor.execute("SELECT * FROM pet_stats WHERE id = 1")
+    updated_pet = format_pet_response(cursor.fetchone())
     conn.close()
-    
-    return {
+
+    response_payload = {
         "status": "success",
         "message": "Virtual pet state updated",
-        "pet_stats": {
-            "health": new_health,
-            "hunger": new_hunger,
-            "mood": new_mood,
-            "condition": new_condition,
-            "last_updated": now
-        }
+        "pet_stats": updated_pet,
     }
+    if fetch_pending_commands:
+        # Format "|FEED|PLAY|" ułatwia parsowanie na ESP32 bez zewnętrznej biblioteki ArduinoJson!
+        response_payload["commands"] = commands
+        response_payload["commands_str"] = ("|" + "|".join(commands) + "|") if commands else ""
+
+    return response_payload
+
+
+@app.post("/api/pet/update")
+def update_pet_state(update: PetUpdateRequest):
+    """Standardowy endpoint POST do aktualizacji statystyk zwierzaka."""
+    return _apply_pet_update(update, fetch_pending_commands=False)
+
+
+@app.post("/api/esp32/sync")
+def sync_esp32(update: PetUpdateRequest):
+    """
+    Jeden prosty endpoint dwukierunkowej synchronizacji dla fizycznego ESP32:
+    ESP32 wysyła aktualne statystyki i czujniki, a w odpowiedzi od razu dostaje oczekujące komendy z WWW!
+    """
+    return _apply_pet_update(update, fetch_pending_commands=True)
+
 
 @app.get("/api/logs")
 def get_event_logs():
@@ -219,19 +454,19 @@ def get_event_logs():
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM event_logs ORDER BY id DESC")
+    cursor.execute("SELECT * FROM event_logs ORDER BY id DESC LIMIT 50")
     logs = [dict(row) for row in cursor.fetchall()]
     conn.close()
     return {"event_logs": logs}
 
-# --- WEEK 7: Kolejkowanie akcji opieki (Feed, Play, Sleep) z dashboardu dla ESP32 ---
 
+# --- Kolejkowanie akcji opieki z dashboardu dla ESP32 ---
 @app.post("/api/commands")
 def queue_care_command(req: CommandRequest):
-    """Dodaje akcję (FEED, PLAY, SLEEP) z dashboardu WWW do kolejki w bazie danych."""
+    """Dodaje akcję z dashboardu WWW (FEED, WATER, PLAY, SLEEP, ICE_CREAM, HOT_TEA) do kolejki."""
     cmd = req.command.strip().upper()
-    if cmd not in ["FEED", "PLAY", "SLEEP"]:
-        raise HTTPException(status_code=400, detail="Unsupported command")
+    if cmd not in SUPPORTED_COMMANDS:
+        raise HTTPException(status_code=400, detail=f"Unsupported command. Allowed: {SUPPORTED_COMMANDS}")
 
     now = datetime.now().isoformat()
     conn = sqlite3.connect(DB_NAME)
@@ -251,6 +486,7 @@ def queue_care_command(req: CommandRequest):
     conn.close()
     return {"status": "success", "queued_command": cmd}
 
+
 @app.get("/api/commands")
 def get_pending_commands():
     """Zwraca listę oczekujących komend w kolejce (do podglądu na stronie WWW)."""
@@ -262,9 +498,10 @@ def get_pending_commands():
     conn.close()
     return {"pending_commands": pending}
 
+
 @app.post("/api/commands/fetch")
 def fetch_commands_for_client():
-    """Endpoint dla klienta zewnętrznego (ESP32 / mock_decay.py) pobierający i oznaczający komendy jako wykonane."""
+    """Endpoint pobierający i oznaczający oczekujące komendy jako EXECUTED."""
     conn = sqlite3.connect(DB_NAME)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
@@ -278,40 +515,57 @@ def fetch_commands_for_client():
         conn.commit()
 
     conn.close()
-    return {"commands": commands}
+    return {
+        "commands": commands,
+        "commands_str": ("|" + "|".join(commands) + "|") if commands else "",
+    }
 
-# --- WEEK 8: Logowanie/rejestracja użytkownika oraz zmiana imienia zwierzaka ---
 
+# --- Logowanie, Rejestracja i Edycja Konta (hasło hashowane z solą PBKDF2-SHA256) ---
 @app.post("/api/login")
 def login_user(auth: AuthRequest):
-    """Proste logowanie użytkownika (domyślnie: admin / 123)."""
+    """Logowanie użytkownika z weryfikacją hasła (PBKDF2-SHA256 + sól)."""
+    username = auth.username.strip()
     conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT id FROM users WHERE username = ? AND password = ?",
-        (auth.username.strip(), auth.password)
+        "SELECT id, username, password_hash, salt FROM users WHERE username = ?",
+        (username,),
     )
     user = cursor.fetchone()
     conn.close()
 
-    if not user:
+    if not user or not verify_password(auth.password, user["salt"], user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid username or password")
-    return {"status": "success", "username": auth.username.strip()}
+
+    return {"status": "success", "username": user["username"]}
+
 
 @app.post("/api/register")
 def register_user(auth: AuthRequest):
-    """Prosta rejestracja nowego użytkownika w bazie SQLite."""
+    """Rejestracja nowego użytkownika z wygenerowaniem unikalnej soli i hasha hasła."""
     username = auth.username.strip()
     if not username or not auth.password:
         raise HTTPException(status_code=400, detail="Username and password required")
 
+    salt_hex, pw_hash = hash_password(auth.password)
     conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
+    cursor.execute("PRAGMA table_info(users)")
+    cols = [c[1] for c in cursor.fetchall()]
+
     try:
-        cursor.execute(
-            "INSERT INTO users (username, password) VALUES (?, ?)",
-            (username, auth.password)
-        )
+        if "password" in cols:
+            cursor.execute(
+                "INSERT INTO users (username, password, password_hash, salt) VALUES (?, '', ?, ?)",
+                (username, pw_hash, salt_hex),
+            )
+        else:
+            cursor.execute(
+                "INSERT INTO users (username, password_hash, salt) VALUES (?, ?, ?)",
+                (username, pw_hash, salt_hex),
+            )
         conn.commit()
     except sqlite3.IntegrityError:
         conn.close()
@@ -320,9 +574,58 @@ def register_user(auth: AuthRequest):
     conn.close()
     return {"status": "success", "username": username}
 
+
+@app.post("/api/account/update")
+def update_account(req: AccountUpdateRequest):
+    """Edycja loginu oraz/lub hasła z panelu użytkownika (generuje nową sól przy zmianie hasła)."""
+    current_username = req.current_username.strip()
+    new_username = (req.new_username or "").strip()
+    new_password = req.new_password or ""
+
+    if not new_username and not new_password:
+        raise HTTPException(status_code=400, detail="Provide a new username or new password")
+
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, username, password_hash, salt FROM users WHERE username = ?",
+        (current_username,),
+    )
+    user = cursor.fetchone()
+
+    if not user or not verify_password(req.current_password, user["salt"], user["password_hash"]):
+        conn.close()
+        raise HTTPException(status_code=401, detail="Current password is incorrect")
+
+    final_username = new_username if new_username else user["username"]
+    final_salt = user["salt"]
+    final_hash = user["password_hash"]
+
+    if new_password:
+        final_salt, final_hash = hash_password(new_password)
+
+    try:
+        cursor.execute(
+            "UPDATE users SET username = ?, password_hash = ?, salt = ? WHERE id = ?",
+            (final_username, final_hash, final_salt, user["id"]),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.close()
+        raise HTTPException(status_code=400, detail="New username is already taken")
+
+    conn.close()
+    return {
+        "status": "success",
+        "message": "Account updated successfully",
+        "username": final_username,
+    }
+
+
 @app.post("/api/pet/rename")
 def rename_pet(req: RenameRequest):
-    """Zmiana imienia zwierzaka z poziomu dashboardu (Week 8)."""
+    """Zmiana imienia zwierzaka z poziomu dashboardu."""
     new_name = req.name.strip()
     if not new_name:
         raise HTTPException(status_code=400, detail="Pet name cannot be empty")
@@ -331,7 +634,7 @@ def rename_pet(req: RenameRequest):
     conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
 
-    cursor.execute("UPDATE pet_stats SET name = ?, last_updated = ? WHERE id = 1", (new_name, now))
+    cursor.execute("UPDATE pet_stats SET name = ? WHERE id = 1", (new_name,))
     cursor.execute("""
         INSERT INTO event_logs (event_type, description, timestamp)
         VALUES ('PET_RENAME', ?, ?)

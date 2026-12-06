@@ -2,20 +2,33 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Virtual Pet Web Companion</title>
     <!-- Bootstrap 5 CSS -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        /* Prosty styl imitujący ekranik OLED 128x64 z płytki ESP32 */
+        #pet-canvas {
+            background-color: #111827;
+            border: 3px solid #374151;
+            border-radius: 6px;
+            image-rendering: pixelated;
+            width: 256px;
+            height: 128px;
+            max-width: 100%;
+        }
+    </style>
 </head>
 <body class="bg-light p-3">
 
     <div class="container">
 
-        <!-- WIDOK LOGOWANIA / REJESTRACJI (Week 8) -->
+        <!-- WIDOK LOGOWANIA / REJESTRACJI -->
         <div id="login-section" class="row justify-content-center mt-5">
             <div class="col-md-4">
                 <div class="card">
                     <div class="card-header">
-                        <strong>Login / Register (Week 8)</strong>
+                        <strong>Login / Register</strong>
                     </div>
                     <div class="card-body">
                         <div class="mb-2">
@@ -31,65 +44,125 @@
                             <button class="btn btn-primary btn-sm w-50" onclick="handleAuth('login')">Login</button>
                             <button class="btn btn-outline-secondary btn-sm w-50" onclick="handleAuth('register')">Register</button>
                         </div>
-                        <small class="text-muted d-block mt-2">Default account: admin / 123</small>
+                        <small class="text-muted d-block mt-2">
+                            Default account: <code>admin</code> / <code>123</code> (PBKDF2-SHA256 + salt)
+                        </small>
                     </div>
                 </div>
             </div>
         </div>
 
-        <!-- GŁÓWNY DASHBOARD (Układ zgodny z makietą PDF - Weeks 6, 7, 8) -->
+        <!-- GŁÓWNY DASHBOARD -->
         <div id="dashboard-section" class="d-none">
 
             <!-- [1] Top Navigation Bar -->
             <div class="card mb-3">
-                <div class="card-body py-2 d-flex justify-content-between align-items-center">
+                <div class="card-body py-2 d-flex flex-wrap justify-content-between align-items-center gap-2">
                     <strong>Virtual Pet Web Companion</strong>
                     <div>
-                        <span class="me-3">User: <strong id="current-user">admin</strong></span>
+                        <span class="me-2">ESP32 Status:</span>
+                        <span id="esp32-status-badge" class="badge bg-secondary">OFFLINE</span>
+                    </div>
+                    <div class="d-flex align-items-center gap-2">
+                        <span>User: <strong id="current-user">admin</strong></span>
+                        <button class="btn btn-outline-secondary btn-sm" onclick="toggleAccountPanel()">Edit Account</button>
                         <button class="btn btn-outline-dark btn-sm" onclick="logout()">Logout</button>
                     </div>
                 </div>
             </div>
 
+            <!-- Panel edycji loginu i hasła użytkownika (ukryty dopóki nie kliknie się Edit Account) -->
+            <div id="account-panel" class="card mb-3 d-none border-secondary">
+                <div class="card-header d-flex justify-content-between align-items-center">
+                    <strong>Account Settings (Edit Username / Password)</strong>
+                    <button class="btn btn-sm btn-outline-secondary py-0" onclick="toggleAccountPanel()">Close</button>
+                </div>
+                <div class="card-body">
+                    <div class="row g-2 align-items-end">
+                        <div class="col-md-3">
+                            <label class="form-label small mb-1">Current Password (required):</label>
+                            <input type="password" id="acc-current-pw" class="form-control form-control-sm" placeholder="Current password">
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label small mb-1">New Username (optional):</label>
+                            <input type="text" id="acc-new-user" class="form-control form-control-sm" placeholder="New username">
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label small mb-1">New Password (optional):</label>
+                            <input type="password" id="acc-new-pw" class="form-control form-control-sm" placeholder="New password">
+                        </div>
+                        <div class="col-md-3">
+                            <button class="btn btn-primary btn-sm w-100" onclick="updateAccount()">Save Changes</button>
+                        </div>
+                    </div>
+                    <div id="account-msg" class="small mt-2"></div>
+                </div>
+            </div>
+
+            <!-- [2] Alert Banner (Week 9 - pokazuje się przy stanach krytycznych lub temperaturze) -->
+            <div id="alert-banner" class="alert alert-danger py-2 mb-3 d-none" role="alert">
+                <strong>WARNING:</strong> <span id="alert-text"></span>
+            </div>
+
             <div class="row">
-                <!-- LEWA KOLUMNA: Pet Overview + Remote Care Controls -->
+                <!-- LEWA KOLUMNA: Pet Overview + Animacja + Remote Care Controls -->
                 <div class="col-md-6">
 
-                    <!-- [3] Pet Overview & Rename (Week 6 & Week 8) -->
+                    <!-- [3] Pet Overview & Retro OLED Animation -->
                     <div class="card mb-3">
-                        <div class="card-header">
-                            <strong>Pet Overview</strong>
+                        <div class="card-header d-flex justify-content-between align-items-center">
+                            <strong>Pet Overview & Live Screen</strong>
+                            <span id="pet-condition" class="badge bg-secondary">-</span>
                         </div>
                         <div class="card-body">
-                            <p class="mb-2"><strong>Pet Name:</strong> <span id="pet-name">-</span></p>
+                            <div class="text-center mb-3">
+                                <canvas id="pet-canvas" width="256" height="128"></canvas>
+                                <div class="small text-muted mt-1" id="anim-caption">Live OLED mirror</div>
+                            </div>
 
-                            <div class="input-group input-group-sm mb-3" style="max-width: 300px;">
+                            <p class="mb-2">
+                                <strong>Pet Name:</strong> <span id="pet-name">-</span>
+                                <span id="sleep-badge" class="badge bg-dark ms-2 d-none">SLEEPING (ZZZ)</span>
+                            </p>
+
+                            <div class="input-group input-group-sm mb-2" style="max-width: 300px;">
                                 <input type="text" id="new-name-input" class="form-control" placeholder="New name...">
                                 <button class="btn btn-outline-secondary" onclick="renamePet()">Save</button>
                             </div>
 
-                            <p class="mb-1">
-                                <strong>Current Condition:</strong>
-                                <span id="pet-condition" class="badge bg-secondary">-</span>
-                            </p>
                             <p class="mb-0 text-muted small">
                                 <strong>Last Sync:</strong> <span id="last-updated">-</span>
                             </p>
                         </div>
                     </div>
 
-                    <!-- [5] Remote Care Controls (Week 7) -->
+                    <!-- [5] Remote Care Controls (6 akcji dopasowanych 1:1 do menu ESP32) -->
                     <div class="card mb-3">
                         <div class="card-header">
-                            <strong>Remote Care Controls</strong>
+                            <strong>Remote Care Controls (ESP32 Menu Actions)</strong>
                         </div>
                         <div class="card-body">
-                            <div class="d-flex gap-2 mb-2">
-                                <button class="btn btn-outline-dark btn-sm flex-fill" onclick="sendCommand('FEED')">Feed</button>
-                                <button class="btn btn-outline-dark btn-sm flex-fill" onclick="sendCommand('PLAY')">Play</button>
-                                <button class="btn btn-outline-dark btn-sm flex-fill" onclick="sendCommand('SLEEP')">Sleep</button>
+                            <div class="row g-2 mb-2">
+                                <div class="col-4">
+                                    <button class="btn btn-outline-dark btn-sm w-100" onclick="sendCommand('FEED')">Feed (+20)</button>
+                                </div>
+                                <div class="col-4">
+                                    <button class="btn btn-outline-dark btn-sm w-100" onclick="sendCommand('WATER')">Water (+20)</button>
+                                </div>
+                                <div class="col-4">
+                                    <button class="btn btn-outline-dark btn-sm w-100" onclick="sendCommand('PLAY')">Play (+20)</button>
+                                </div>
+                                <div class="col-4">
+                                    <button class="btn btn-outline-dark btn-sm w-100" onclick="sendCommand('SLEEP')" id="btn-sleep">Sleep / Wake</button>
+                                </div>
+                                <div class="col-4">
+                                    <button class="btn btn-outline-primary btn-sm w-100" onclick="sendCommand('ICE_CREAM')">Ice Cream</button>
+                                </div>
+                                <div class="col-4">
+                                    <button class="btn btn-outline-danger btn-sm w-100" onclick="sendCommand('HOT_TEA')">Hot Tea</button>
+                                </div>
                             </div>
-                            <small class="text-muted">
+                            <small class="text-muted d-block">
                                 <strong>Queue Status:</strong> <span id="queue-status">No pending actions</span>
                             </small>
                         </div>
@@ -97,32 +170,66 @@
 
                 </div>
 
-                <!-- PRAWA KOLUMNA: [4] Pet Statistics - Progress Bars (Week 6) -->
+                <!-- PRAWA KOLUMNA: [4] Pet Statistics - Progress Bars + ESP32 Sensors -->
                 <div class="col-md-6">
                     <div class="card mb-3">
                         <div class="card-header">
-                            <strong>Pet Statistics - Progress Bars</strong>
+                            <strong>Pet Statistics - Progress Bars (100 = Full / Best)</strong>
                         </div>
                         <div class="card-body">
 
-                            <div class="mb-3">
-                                <label class="form-label mb-1">Health (HP): <span id="health-val">0</span> / 100</label>
-                                <div class="progress" style="height: 20px;">
-                                    <div id="health-bar" class="progress-bar bg-success" style="width: 0%"></div>
+                            <div class="mb-2">
+                                <label class="form-label small mb-1">Food / Hunger (Glod): <strong id="hunger-val">0</strong> / 100</label>
+                                <div class="progress" style="height: 18px;">
+                                    <div id="hunger-bar" class="progress-bar bg-warning text-dark" style="width: 0%"></div>
+                                </div>
+                            </div>
+
+                            <div class="mb-2">
+                                <label class="form-label small mb-1">Hydration (Woda): <strong id="hydration-val">0</strong> / 100</label>
+                                <div class="progress" style="height: 18px;">
+                                    <div id="hydration-bar" class="progress-bar bg-info text-dark" style="width: 0%"></div>
+                                </div>
+                            </div>
+
+                            <div class="mb-2">
+                                <label class="form-label small mb-1">Happiness (Szczescie): <strong id="happiness-val">0</strong> / 100</label>
+                                <div class="progress" style="height: 18px;">
+                                    <div id="happiness-bar" class="progress-bar bg-primary" style="width: 0%"></div>
+                                </div>
+                            </div>
+
+                            <div class="mb-2">
+                                <label class="form-label small mb-1">Energy (Energia): <strong id="energy-val">0</strong> / 100</label>
+                                <div class="progress" style="height: 18px;">
+                                    <div id="energy-bar" class="progress-bar bg-success" style="width: 0%"></div>
                                 </div>
                             </div>
 
                             <div class="mb-3">
-                                <label class="form-label mb-1">Hunger: <span id="hunger-val">0</span> / 100</label>
-                                <div class="progress" style="height: 20px;">
-                                    <div id="hunger-bar" class="progress-bar bg-warning" style="width: 0%"></div>
+                                <label class="form-label small mb-1">
+                                    Overall Mood (Nastroj): <strong id="mood-val">0</strong> / 100
+                                    (<span id="mood-label">-</span>)
+                                </label>
+                                <div class="progress" style="height: 18px;">
+                                    <div id="mood-bar" class="progress-bar bg-secondary" style="width: 0%"></div>
                                 </div>
                             </div>
 
-                            <div class="mb-3">
-                                <label class="form-label mb-1">Mood (Happiness): <span id="mood-val">0</span> / 100</label>
-                                <div class="progress" style="height: 20px;">
-                                    <div id="mood-bar" class="progress-bar bg-info" style="width: 0%"></div>
+                            <hr class="my-2">
+
+                            <!-- Dane z czujników ESP32 (DS18B20 + LDR) oraz statystyki liczników -->
+                            <div class="row small text-muted">
+                                <div class="col-6">
+                                    <strong>ESP32 Sensors:</strong><br>
+                                    Temp: <span id="sensor-temp">-</span> &deg;C <span id="temp-flag"></span><br>
+                                    Light (LDR): <span id="sensor-light">-</span><br>
+                                    Age: <span id="pet-age">0</span> s
+                                </div>
+                                <div class="col-6">
+                                    <strong>Action Counters:</strong><br>
+                                    Feeds: <span id="cnt-feeds">0</span> | Drinks: <span id="cnt-drinks">0</span><br>
+                                    Plays: <span id="cnt-plays">0</span> | Sleeps: <span id="cnt-sleeps">0</span>
                                 </div>
                             </div>
 
@@ -136,7 +243,7 @@
                 </div>
             </div>
 
-            <!-- DÓŁ STRONY: [6] Historical Data / Care Event Logs Table (Week 6 & Week 8) -->
+            <!-- DÓŁ STRONY: [6] Historical Data / Care Event Logs Table -->
             <div class="card mb-4">
                 <div class="card-header d-flex justify-content-between align-items-center">
                     <strong>Historical Data / Care Event Logs Table</strong>
@@ -166,8 +273,16 @@
 
     <script>
         let logFilter = "ALL";
+        let currentPetState = {
+            hunger: 100, hydration: 100, happiness: 100, energy: 100, mood: 100,
+            is_sleeping: false, condition: "HAPPY", too_hot: false, too_cold: false
+        };
 
-        // Logowanie i rejestracja (Week 8)
+        // Stan lokalnej animacji akcji na ekraniku OLED (trwa 4 sekundy, jak na ESP32)
+        let activeActionAnim = null; // "FEED", "WATER", "PLAY", "ICE_CREAM", "HOT_TEA", "SLEEP_BLOCKED"
+        let activeActionStart = 0;
+
+        // --- LOGOWANIE I REJESTRACJA ---
         async function handleAuth(mode) {
             const username = document.getElementById("username-input").value;
             const password = document.getElementById("password-input").value;
@@ -200,11 +315,59 @@
 
         function logout() {
             localStorage.removeItem("tamagotchi_user");
+            document.getElementById("account-panel").classList.add("d-none");
             document.getElementById("dashboard-section").classList.add("d-none");
             document.getElementById("login-section").classList.remove("d-none");
         }
 
-        // Zmiana imienia zwierzaka (Week 8)
+        // --- EDYCJA LOGINU I HASŁA Z PANELU UŻYTKOWNIKA ---
+        function toggleAccountPanel() {
+            const panel = document.getElementById("account-panel");
+            panel.classList.toggle("d-none");
+            document.getElementById("account-msg").textContent = "";
+        }
+
+        async function updateAccount() {
+            const current_username = localStorage.getItem("tamagotchi_user") || "";
+            const current_password = document.getElementById("acc-current-pw").value;
+            const new_username = document.getElementById("acc-new-user").value.trim();
+            const new_password = document.getElementById("acc-new-pw").value;
+            const msg = document.getElementById("account-msg");
+
+            msg.className = "small mt-2";
+            if (!current_password) {
+                msg.classList.add("text-danger");
+                msg.textContent = "Please enter your current password.";
+                return;
+            }
+
+            const res = await fetch("/api/account/update", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    current_username,
+                    current_password,
+                    new_username: new_username || null,
+                    new_password: new_password || null
+                })
+            });
+
+            const data = await res.json();
+            if (res.ok) {
+                localStorage.setItem("tamagotchi_user", data.username);
+                document.getElementById("current-user").textContent = data.username;
+                document.getElementById("acc-current-pw").value = "";
+                document.getElementById("acc-new-user").value = "";
+                document.getElementById("acc-new-pw").value = "";
+                msg.classList.add("text-success");
+                msg.textContent = "Account updated! (Password stored with PBKDF2-SHA256 + new random salt)";
+            } else {
+                msg.classList.add("text-danger");
+                msg.textContent = data.detail || "Failed to update account.";
+            }
+        }
+
+        // --- ZMIANA IMIENIA ZWIERZAKA ---
         async function renamePet() {
             const input = document.getElementById("new-name-input");
             const newName = input.value.trim();
@@ -219,8 +382,17 @@
             loadData();
         }
 
-        // Kolejkowanie komend Feed / Play / Sleep (Week 7)
+        // --- KOLEJKOWANIE KOMEND DLA ESP32 + URUCHOMIENIE LOKALNEJ ANIMACJI ---
         async function sendCommand(command) {
+            // Jeśli zwierzak śpi i kliknięto akcję inną niż SLEEP, pokaż animację ZZZ... jak na ESP32
+            if (currentPetState.is_sleeping && command !== "SLEEP") {
+                activeActionAnim = "SLEEP_BLOCKED";
+                activeActionStart = Date.now();
+            } else if (command !== "SLEEP") {
+                activeActionAnim = command;
+                activeActionStart = Date.now();
+            }
+
             await fetch("/api/commands", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -234,59 +406,306 @@
             loadData();
         }
 
-        // Pobieranie danych o zwierzaku, kolejce komend i logach (Week 6, 7, 8)
-        async function loadData() {
-            // 1. Statystyki zwierzaka
-            const resPet = await fetch("/api/pet");
-            const pet = await resPet.json();
+        function getMoodText(mood) {
+            if (mood >= 80) return "Super";
+            if (mood >= 60) return "Dobrze";
+            if (mood >= 40) return "Srednio";
+            if (mood >= 20) return "Slabo";
+            return "Zle";
+        }
 
-            document.getElementById("pet-name").textContent = pet.name;
-            document.getElementById("pet-condition").textContent = pet.condition;
-            document.getElementById("last-updated").textContent = pet.last_updated.replace("T", " ").split(".")[0];
+        function updateAlerts(pet) {
+            const banner = document.getElementById("alert-banner");
+            const textEl = document.getElementById("alert-text");
+            const warnings = [];
 
-            document.getElementById("health-val").textContent = pet.health;
-            document.getElementById("health-bar").style.width = pet.health + "%";
+            if (pet.condition === "CRITICAL") warnings.push("Pet condition is CRITICAL! Feed and water immediately.");
+            else if (pet.condition === "STARVING") warnings.push("Pet is hungry! Food level is low (" + pet.hunger + "/100).");
+            else if (pet.condition === "THIRSTY") warnings.push("Pet is thirsty! Hydration level is low (" + pet.hydration + "/100).");
 
-            document.getElementById("hunger-val").textContent = pet.hunger;
-            document.getElementById("hunger-bar").style.width = pet.hunger + "%";
+            if (pet.too_hot) warnings.push("Temperature is too high (" + pet.temperature + "°C) — give Ice Cream!");
+            if (pet.too_cold) warnings.push("Temperature is too low (" + pet.temperature + "°C) — give Hot Tea!");
 
-            document.getElementById("mood-val").textContent = pet.mood;
-            document.getElementById("mood-bar").style.width = pet.mood + "%";
-
-            // 2. Status kolejki rozkazów (Week 7)
-            const resCmd = await fetch("/api/commands");
-            const cmdData = await resCmd.json();
-            const pending = cmdData.pending_commands || [];
-            if (pending.length > 0) {
-                const names = pending.map(c => c.command).join(", ");
-                document.getElementById("queue-status").textContent = "Pending action -> " + names;
+            if (warnings.length > 0) {
+                textEl.textContent = warnings.join(" | ");
+                banner.classList.remove("d-none");
             } else {
-                document.getElementById("queue-status").textContent = "No pending actions";
+                banner.classList.add("d-none");
+            }
+        }
+
+        // --- POBIERANIE DANYCH Z SERWERA ---
+        async function loadData() {
+            try {
+                // 1. Statystyki zwierzaka i czujniki ESP32
+                const resPet = await fetch("/api/pet");
+                const pet = await resPet.json();
+                currentPetState = pet;
+
+                document.getElementById("pet-name").textContent = pet.name;
+                document.getElementById("last-updated").textContent = pet.last_updated.replace("T", " ").split(".")[0];
+
+                const condBadge = document.getElementById("pet-condition");
+                condBadge.textContent = pet.condition;
+                condBadge.className = "badge ";
+                if (pet.condition === "HAPPY") condBadge.classList.add("bg-success");
+                else if (pet.condition === "NORMAL") condBadge.classList.add("bg-primary");
+                else if (pet.condition === "SLEEPING") condBadge.classList.add("bg-dark");
+                else if (pet.condition === "SAD" || pet.condition === "THIRSTY") condBadge.classList.add("bg-warning", "text-dark");
+                else condBadge.classList.add("bg-danger");
+
+                const sleepBadge = document.getElementById("sleep-badge");
+                if (pet.is_sleeping) sleepBadge.classList.remove("d-none");
+                else sleepBadge.classList.add("d-none");
+
+                const espBadge = document.getElementById("esp32-status-badge");
+                if (pet.esp32_online) {
+                    espBadge.textContent = "ONLINE";
+                    espBadge.className = "badge bg-success";
+                } else {
+                    espBadge.textContent = "OFFLINE";
+                    espBadge.className = "badge bg-secondary";
+                }
+
+                // Paski postępu (0-100%)
+                document.getElementById("hunger-val").textContent = pet.hunger;
+                document.getElementById("hunger-bar").style.width = pet.hunger + "%";
+
+                document.getElementById("hydration-val").textContent = pet.hydration;
+                document.getElementById("hydration-bar").style.width = pet.hydration + "%";
+
+                document.getElementById("happiness-val").textContent = pet.happiness;
+                document.getElementById("happiness-bar").style.width = pet.happiness + "%";
+
+                document.getElementById("energy-val").textContent = pet.energy;
+                document.getElementById("energy-bar").style.width = pet.energy + "%";
+
+                document.getElementById("mood-val").textContent = pet.mood;
+                document.getElementById("mood-label").textContent = getMoodText(pet.mood);
+                document.getElementById("mood-bar").style.width = pet.mood + "%";
+
+                // Czujniki i liczniki z ESP32
+                document.getElementById("sensor-temp").textContent = pet.temperature.toFixed(1);
+                document.getElementById("temp-flag").textContent = pet.too_hot ? "(HOT!)" : (pet.too_cold ? "(COLD!)" : "(OK)");
+                document.getElementById("sensor-light").textContent = pet.light;
+                document.getElementById("pet-age").textContent = pet.age;
+
+                document.getElementById("cnt-feeds").textContent = pet.feeds_count;
+                document.getElementById("cnt-drinks").textContent = pet.drinks_count;
+                document.getElementById("cnt-plays").textContent = pet.plays_count;
+                document.getElementById("cnt-sleeps").textContent = pet.sleeps_count;
+
+                updateAlerts(pet);
+
+                // 2. Status kolejki rozkazów
+                const resCmd = await fetch("/api/commands");
+                const cmdData = await resCmd.json();
+                const pending = cmdData.pending_commands || [];
+                if (pending.length > 0) {
+                    const names = pending.map(c => c.command).join(", ");
+                    document.getElementById("queue-status").textContent = "Pending action -> " + names;
+                } else {
+                    document.getElementById("queue-status").textContent = "No pending actions";
+                }
+
+                // 3. Logi historyczne
+                const resLogs = await fetch("/api/logs");
+                const logsData = await resLogs.json();
+                let logs = logsData.event_logs || [];
+
+                if (logFilter === "CARE") {
+                    logs = logs.filter(l => l.event_type !== "ESP32_CLOCK_DECAY" && l.event_type !== "ESP32_SYNC");
+                }
+
+                const tbody = document.getElementById("logs-body");
+                tbody.innerHTML = "";
+                logs.slice(0, 10).forEach(log => {
+                    const time = log.timestamp.replace("T", " ").split(".")[0];
+                    tbody.innerHTML += `
+                        <tr>
+                            <td>${log.id}</td>
+                            <td>${log.event_type}</td>
+                            <td>${log.description}</td>
+                            <td>${time}</td>
+                        </tr>
+                    `;
+                });
+            } catch (e) {
+                console.error("Error loading dashboard data:", e);
+            }
+        }
+
+        // --- PROSTE RETRO ANIMACJE ZWIERZAKA (imitacja OLED SSD1306 128x64) ---
+        function drawPetScreen() {
+            const canvas = document.getElementById("pet-canvas");
+            if (!canvas) return;
+            const ctx = canvas.getContext("2d");
+            const now = Date.now();
+            const pet = currentPetState;
+
+            // Wyczyść czarny ekran OLED
+            ctx.fillStyle = "#111827";
+            ctx.fillRect(0, 0, 256, 128);
+            ctx.strokeStyle = "#e5e7eb";
+            ctx.fillStyle = "#e5e7eb";
+            ctx.lineWidth = 3;
+
+            // Sprawdź, czy trwa 4-sekundowa animacja klikniętej akcji (4 klatki po 1s jak w ESP32!)
+            const elapsed = now - activeActionStart;
+            if (activeActionAnim && elapsed > 4000) {
+                activeActionAnim = null;
             }
 
-            // 3. Logi historyczne z bazy danych (Week 6 & 8)
-            const resLogs = await fetch("/api/logs");
-            const logsData = await resLogs.json();
-            let logs = logsData.event_logs || [];
+            const caption = document.getElementById("anim-caption");
 
-            if (logFilter === "CARE") {
-                logs = logs.filter(l => l.event_type !== "ESP32_CLOCK_DECAY");
+            // Wskaźnik temperatury w prawym górnym rogu (jak na ESP32)
+            ctx.font = "bold 14px monospace";
+            if (pet.too_hot) {
+                ctx.fillStyle = "#fbbf24";
+                ctx.fillText("SUN (HOT)", 168, 18);
+            } else if (pet.too_cold) {
+                ctx.fillStyle = "#60a5fa";
+                ctx.fillText("* (COLD)", 172, 18);
+            }
+            ctx.fillStyle = "#e5e7eb";
+
+            // Wyliczenie klatki 0..3 (co 1000ms dla akcji, albo co 500ms dla idle)
+            const frame4 = Math.floor(elapsed / 1000) % 4;
+            const bounceY = (activeActionAnim === "PLAY" ? (frame4 % 2 === 0 ? -8 : 2) : (Math.floor(now / 600) % 2 === 0 ? 0 : -2));
+            const isBlinking = !pet.is_sleeping && (now % 4500) < 180;
+
+            // Blokada gdy zwierzak śpi
+            if (activeActionAnim === "SLEEP_BLOCKED") {
+                ctx.font = "bold 24px monospace";
+                ctx.fillText("ZZZ...", 86, 68);
+                ctx.font = "12px monospace";
+                ctx.fillText("Pet is sleeping!", 68, 92);
+                caption.textContent = "Pet is sleeping - wake up first!";
+                return;
             }
 
-            const tbody = document.getElementById("logs-body");
-            tbody.innerHTML = "";
+            // Rysowanie prostego pikselowego ciałka zwierzaka (po środku/prawej)
+            const cx = 128;
+            const cy = 72 + bounceY;
 
-            logs.slice(0, 10).forEach(log => {
-                const time = log.timestamp.replace("T", " ").split(".")[0];
-                tbody.innerHTML += `
-                    <tr>
-                        <td>${log.id}</td>
-                        <td>${log.event_type}</td>
-                        <td>${log.description}</td>
-                        <td>${time}</td>
-                    </tr>
-                `;
-            });
+            // Uszy / czułki
+            ctx.beginPath();
+            ctx.moveTo(cx - 24, cy - 26); ctx.lineTo(cx - 32, cy - 42); ctx.lineTo(cx - 12, cy - 30);
+            ctx.moveTo(cx + 24, cy - 26); ctx.lineTo(cx + 32, cy - 42); ctx.lineTo(cx + 12, cy - 30);
+            ctx.stroke();
+
+            // Głowa/tułów (zaokrąglony kształt)
+            ctx.beginPath();
+            ctx.roundRect(cx - 34, cy - 28, 68, 54, 16);
+            ctx.stroke();
+
+            // Oczy w zależności od stanu (sleeping / blinking / critical / sad / happy)
+            if (pet.is_sleeping || isBlinking) {
+                // Zamknięte oczy (linie)
+                ctx.beginPath();
+                ctx.moveTo(cx - 18, cy - 6); ctx.lineTo(cx - 8, cy - 6);
+                ctx.moveTo(cx + 8, cy - 6);  ctx.lineTo(cx + 18, cy - 6);
+                ctx.stroke();
+            } else if (pet.condition === "CRITICAL") {
+                // Oczy X_X
+                ctx.beginPath();
+                ctx.moveTo(cx - 18, cy - 11); ctx.lineTo(cx - 8, cy - 1);
+                ctx.moveTo(cx - 8, cy - 11);  ctx.lineTo(cx - 18, cy - 1);
+                ctx.moveTo(cx + 8, cy - 11);  ctx.lineTo(cx + 18, cy - 1);
+                ctx.moveTo(cx + 18, cy - 11); ctx.lineTo(cx + 8, cy - 1);
+                ctx.stroke();
+            } else {
+                // Otwarte oczy (kropki)
+                ctx.fillRect(cx - 16, cy - 10, 6, 8);
+                ctx.fillRect(cx + 10, cy - 10, 6, 8);
+            }
+
+            // Buzia w zależności od akcji lub nastroju
+            ctx.beginPath();
+            if (activeActionAnim === "FEED" || activeActionAnim === "WATER" || activeActionAnim === "ICE_CREAM" || activeActionAnim === "HOT_TEA") {
+                // Otwarta buzia do jedzenia/picia (klatka parzysta/nieparzysta = gryzienie!)
+                if (frame4 % 2 === 0) {
+                    ctx.arc(cx, cy + 8, 7, 0, Math.PI * 2);
+                } else {
+                    ctx.moveTo(cx - 8, cy + 8); ctx.lineTo(cx + 8, cy + 8);
+                }
+            } else if (pet.condition === "HAPPY") {
+                ctx.arc(cx, cy + 5, 10, 0.15 * Math.PI, 0.85 * Math.PI);
+            } else if (pet.condition === "SAD" || pet.condition === "STARVING" || pet.condition === "THIRSTY" || pet.condition === "CRITICAL") {
+                ctx.arc(cx, cy + 16, 9, 1.15 * Math.PI, 1.85 * Math.PI);
+            } else {
+                ctx.moveTo(cx - 8, cy + 9); ctx.lineTo(cx + 8, cy + 9);
+            }
+            ctx.stroke();
+
+            // Dodatkowe rekwizyty animacji (4 klatki!)
+            ctx.font = "bold 12px monospace";
+            if (activeActionAnim === "FEED") {
+                // Jedzenie podjeżdża do buzi i znika w 4 klatkach
+                const size = 14 - frame4 * 3;
+                if (size > 2) {
+                    ctx.fillStyle = "#f59e0b";
+                    ctx.fillRect(cx - 64 + frame4 * 12, cy + 2, size, size);
+                }
+                ctx.fillStyle = "#e5e7eb";
+                ctx.fillText("FEEDING...", 12, 20);
+                caption.textContent = "Animation: Eating (frame " + (frame4 + 1) + "/4)";
+            } else if (activeActionAnim === "WATER") {
+                // Krople wody
+                ctx.fillStyle = "#38bdf8";
+                ctx.beginPath();
+                ctx.arc(cx - 56 + frame4 * 10, cy + 4, 8 - frame4, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = "#e5e7eb";
+                ctx.fillText("DRINKING...", 12, 20);
+                caption.textContent = "Animation: Drinking water (frame " + (frame4 + 1) + "/4)";
+            } else if (activeActionAnim === "PLAY") {
+                // Skacząca piłeczka
+                ctx.fillStyle = "#a78bfa";
+                const ballX = cx + 58 + (frame4 % 2 === 0 ? 0 : 10);
+                const ballY = cy + (frame4 % 2 === 0 ? -18 : 14);
+                ctx.beginPath();
+                ctx.arc(ballX, ballY, 8, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = "#e5e7eb";
+                ctx.fillText("PLAYING!", 12, 20);
+                caption.textContent = "Animation: Playing (frame " + (frame4 + 1) + "/4)";
+            } else if (activeActionAnim === "ICE_CREAM") {
+                // Lód na patyku/rożku
+                ctx.fillStyle = "#60a5fa";
+                ctx.beginPath();
+                ctx.arc(cx - 55 + frame4 * 10, cy - 4, 9 - frame4, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = "#e5e7eb";
+                ctx.fillText("ICE CREAM!", 12, 20);
+                caption.textContent = "Animation: Cooling down with Ice Cream (frame " + (frame4 + 1) + "/4)";
+            } else if (activeActionAnim === "HOT_TEA") {
+                // Kubek z parującą herbatą
+                ctx.fillStyle = "#f87171";
+                ctx.fillRect(cx - 64 + frame4 * 10, cy, 16, 14);
+                ctx.fillStyle = "#e5e7eb";
+                ctx.fillText("~ ~", cx - 64 + frame4 * 10, cy - 5 - (frame4 % 2) * 3);
+                ctx.fillText("HOT TEA!", 12, 20);
+                caption.textContent = "Animation: Warming up with Hot Tea (frame " + (frame4 + 1) + "/4)";
+            } else if (pet.is_sleeping) {
+                // Pływające Zzz
+                const zOff = (Math.floor(now / 400) % 3) * 4;
+                ctx.fillText("z", cx + 42, cy - 12 - zOff);
+                ctx.fillText("Z", cx + 52, cy - 24 - zOff);
+                ctx.fillText("SLEEPING", 12, 20);
+                caption.textContent = "State: Sleeping (regenerating energy)";
+            } else {
+                // Status na ekranie (jak na ESP32)
+                ctx.fillText(pet.condition, 12, 20);
+                if (pet.condition === "STARVING" || pet.condition === "THIRSTY" || pet.condition === "CRITICAL") {
+                    if (Math.floor(now / 400) % 2 === 0) {
+                        ctx.fillStyle = "#ef4444";
+                        ctx.font = "bold 20px monospace";
+                        ctx.fillText("!", cx + 46, cy - 10);
+                    }
+                }
+                caption.textContent = "State: " + pet.condition + " (Mood: " + getMoodText(pet.mood) + ")";
+            }
         }
 
         // Sprawdzenie, czy użytkownik był już zalogowany
@@ -295,11 +714,13 @@
             showDashboard(savedUser);
         }
 
+        // Odświeżanie danych API co 3s + płynne odrysowywanie ekraniku animacji co 150ms
         setInterval(() => {
             if (!document.getElementById("dashboard-section").classList.contains("d-none")) {
                 loadData();
             }
         }, 3000);
+        setInterval(drawPetScreen, 150);
     </script>
 </body>
 </html>
