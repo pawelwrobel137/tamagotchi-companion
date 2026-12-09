@@ -326,6 +326,7 @@
         // Obsługuje logowanie, rejestrację, wylogowanie (localStorage) oraz
         // panel zmiany loginu i hasła (/api/account/update).
         // =====================================================================
+        // [FUNKCJA: LOGOWANIE I REJESTRACJA] Wysyła login i hasło na /api/login lub /api/register, zapisuje sesję w localStorage i otwiera dashboard
         async function handleAuth(mode) {
             const username = document.getElementById("username-input").value.trim();
             const password = document.getElementById("password-input").value;
@@ -357,6 +358,7 @@
             }
         }
 
+        // [FUNKCJA: POKAZANIE DASHBOARDU] Chowa ekran logowania (d-none), odkrywa główny panel i ładuje dane zwierzaka
         function showDashboard(username) {
             document.getElementById("current-user").textContent = username;
             document.getElementById("auth-msg").textContent = "";
@@ -366,6 +368,7 @@
             loadData();
         }
 
+        // [FUNKCJA: WYLOGOWANIE] Usuwa użytkownika z localStorage, chowa dashboard i wraca do ekranu logowania
         function logout() {
             localStorage.removeItem("tamagotchi_user");
             activeActionAnim = null;
@@ -376,12 +379,14 @@
             document.getElementById("login-section").classList.remove("d-none");
         }
 
+        // [FUNKCJA: OTWIERANIE/ZAMYKANIE PANELU EDYCJI KONTA] Przełącza klasę d-none, żeby pokazać lub schować formularz zmiany hasła/loginu
         function toggleAccountPanel() {
             const panel = document.getElementById("account-panel");
             panel.classList.toggle("d-none");
             document.getElementById("account-msg").textContent = "";
         }
 
+        // [FUNKCJA: ZMIANA LOGINU I HASŁA] Wysyła obecne hasło oraz nowy login/hasło na /api/account/update (serwer generuje nową sól i hash)
         async function updateAccount() {
             const current_username = localStorage.getItem("tamagotchi_user") || "";
             const current_password = document.getElementById("acc-current-pw").value;
@@ -437,6 +442,7 @@
         // Wysyła zmianę imienia (/api/pet/rename), dodaje zdalne komendy opieki
         // do kolejki (/api/commands) oraz przełącza filtr historii logów.
         // =====================================================================
+        // [FUNKCJA: ZMIANA IMIENIA ZWIERZAKA] Wysyła nowe imię z pola tekstowego na /api/pet/rename i odświeża widok
         async function renamePet() {
             const input = document.getElementById("new-name-input");
             const newName = input.value.trim();
@@ -457,6 +463,7 @@
             }
         }
 
+        // [FUNKCJA: PRZYCISKI OPIEKI I KOLEJKA KOMEND] Uruchamia 4s animację na ekraniku i wrzuca akcję (FEED/WATER/PLAY/SLEEP/ICE_CREAM/HOT_TEA) do kolejki /api/commands
         async function sendCommand(command) {
             const now = Date.now();
             if (command === "SLEEP") {
@@ -486,6 +493,7 @@
             }
         }
 
+        // [FUNKCJA: FILTROWANIE LOGÓW] Przełącza widok tabeli między wszystkimi logami (ALL) a samą historią opieki (CARE) i podświetla aktywny przycisk
         function setLogFilter(filter) {
             logFilter = filter;
             const btnAll = document.getElementById("btn-filter-all");
@@ -506,6 +514,7 @@
         // paski postępu, czujniki, alerty, status ONLINE/OFFLINE oraz wykrywa
         // akcje wykonane fizycznie przyciskami na płytce ESP32.
         // =====================================================================
+        // [FUNKCJA: TEKSTOWY OPIS NASTROJU] Zamienia liczbę 0-100 na polską etykietę z ESP32 (Super / Dobrze / Srednio / Slabo / Zle)
         function getMoodText(mood) {
             if (mood >= 80) return "Super";
             if (mood >= 60) return "Dobrze";
@@ -514,6 +523,7 @@
             return "Zle";
         }
 
+        // [FUNKCJA: ALERTY I OSTRZEŻENIA] Pokazuje czerwony baner u góry strony, gdy zwierzak jest głodny, spragniony, w stanie CRITICAL albo ma za gorąco/zimno
         function updateAlerts(pet) {
             const banner = document.getElementById("alert-banner");
             const textEl = document.getElementById("alert-text");
@@ -534,6 +544,7 @@
             }
         }
 
+        // [FUNKCJA: POBIERANIE DANYCH Z API I ODŚWIEŻANIE STRONY] Pobiera /api/pet, /api/commands i /api/logs, aktualizuje paski postępu, czujniki, status ONLINE/OFFLINE i tabelę logów
         async function loadData() {
             if (isLoadingData) return;
             isLoadingData = true;
@@ -701,6 +712,7 @@
             epd_bitmap_ekran_zabawa4: typeof epd_bitmap_ekran_zabawa4 !== "undefined" ? epd_bitmap_ekran_zabawa4 : null
         };
 
+        // [FUNKCJA: POBRANIE BITMAPY Z TABLICY] Bezpiecznie zwraca tablicę pikseli po nazwie (lub null, jeśli bitmaps.js się nie wczytało)
         function getBitmapSafe(name) {
             return BITMAPS[name] || null;
         }
@@ -713,8 +725,7 @@
             PLAY:      ["epd_bitmap_ekran_zabawa1", "epd_bitmap_ekran_zabawa2", "epd_bitmap_ekran_zabawa3", "epd_bitmap_ekran_zabawa4"]
         };
 
-        // Rysowanie pojedynczej bitmapy 128x64 piksel po pikselu na elemencie <canvas> (2x powiększenie = 256x128)
-        // Każdy bajt z bitmaps.js przechowuje 8 kolejnych pikseli poziomych (1 = zapalony biały piksel, 0 = czarne tło)
+        // [FUNKCJA: RYSOWANIE BITMAPY 128x64 NA CANVAS] Czyta bajty z bitmaps.js bit po bicie i rysuje białe piksele 2x2 na czarnym tle ekraniku OLED
         function drawBitmap128x64(ctx, bitmap) {
             if (!bitmap) return false;
             ctx.fillStyle = "#e5e7eb"; // kolor "zapalonych" pikseli OLED
@@ -729,7 +740,7 @@
             return true;
         }
 
-        // Główna funkcja odświeżająca ekranik <canvas> co 150ms (wybiera klatkę: spanie, mruganie albo 4-klatkową animację akcji)
+        // [FUNKCJA: ANIMACJE I EKRANIK OLED] Co 150ms wybiera odpowiednią bitmapę (spanie, mruganie co 5s albo 4-klatkową animację akcji) i dopisuje ostrzeżenie HOT!/COLD!
         function drawPetScreen() {
             const canvas = document.getElementById("pet-canvas");
             if (!canvas) return;
