@@ -124,9 +124,11 @@
                     <div class="card mb-3">
                         <div class="card-header d-flex justify-content-between align-items-center">
                             <strong>Pet Overview & Live Screen</strong>
+                            <!-- Kolorowy znacznik (badge) stanu zwierzaka: kolor zmienia się w JS w zależności od condition -->
                             <span id="pet-condition" class="badge bg-secondary">-</span>
                         </div>
                         <div class="card-body">
+                            <!-- Ekranik <canvas> (256x128 = 2x powiększony OLED 128x64 z ESP32); rysuje po nim funkcja drawPetScreen() -->
                             <div class="text-center mb-3">
                                 <canvas id="pet-canvas" width="256" height="128"></canvas>
                                 <div class="small text-muted mt-1" id="anim-caption">Live OLED mirror</div>
@@ -134,9 +136,11 @@
 
                             <p class="mb-2">
                                 <strong>Pet Name:</strong> <span id="pet-name">-</span>
+                                <!-- Plakietka SLEEPING: domyślnie ukryta klasą Bootstrapa 'd-none', odkrywana w JS gdy pet.is_sleeping == true -->
                                 <span id="sleep-badge" class="badge bg-dark ms-2 d-none">SLEEPING (ZZZ)</span>
                             </p>
 
+                            <!-- Pole tekstowe + przycisk Save sklejone w jedną linię klasą Bootstrapa 'input-group' -->
                             <div class="input-group input-group-sm mb-2" style="max-width: 300px;">
                                 <input type="text" id="new-name-input" class="form-control" placeholder="New name...">
                                 <button type="button" class="btn btn-outline-secondary" onclick="renamePet()">Save</button>
@@ -154,6 +158,8 @@
                             <strong>Remote Care Controls (ESP32 Menu Actions)</strong>
                         </div>
                         <div class="card-body">
+                            <!-- Siatka Bootstrapa (12 kolumn): każdy przycisk ma 'col-4', więc mieszczą się po 3 w rzędzie (4+4+4=12) -->
+                            <!-- Klasa 'w-100' rozciąga przycisk na całą szerokość swojej kolumny, a onclick="..." wysyła komendę do API -->
                             <div class="row g-2 mb-2">
                                 <div class="col-4">
                                     <button type="button" class="btn btn-outline-dark btn-sm w-100" onclick="sendCommand('FEED')">Feed (+20)</button>
@@ -182,7 +188,7 @@
 
                 </div>
 
-                <!-- PRAWA KOLUMNA: Paski postępu statystyk + Odczyty czujników ESP32 -->
+                <!-- PRAWA KOLUMNA (col-md-6 = druga połowa ekranu obok lewej kolumny): Paski postępu + Czujniki -->
                 <div class="col-md-6">
                     <!-- SEKCJA 3F: PASKI POSTĘPU (0-100%), CZUJNIKI (DS18B20/LDR) I LICZNIKI -->
                     <div class="card mb-3">
@@ -191,6 +197,12 @@
                         </div>
                         <div class="card-body">
 
+                            <!-- JAK DZIAŁAJĄ PASKI POSTĘPU (Bootstrap):
+                                 Zewnętrzny div 'progress' to szare tło paska (100% szerokości).
+                                 Wewnętrzny div 'progress-bar' to kolorowe wypełnienie (bg-warning/bg-info/bg-primary/bg-success).
+                                 W JS (funkcja loadData) zmieniamy jego szerokość przez style.width = wartosc + "%". -->
+
+                            <!-- Pasek 1: Głód (kolor żółty: bg-warning) -->
                             <div class="mb-2">
                                 <label class="form-label small mb-1">Food / Hunger (Glod): <strong id="hunger-val">0</strong> / 100</label>
                                 <div class="progress" style="height: 18px;">
@@ -198,6 +210,7 @@
                                 </div>
                             </div>
 
+                            <!-- Pasek 2: Nawodnienie (kolor jasnoniebieski: bg-info) -->
                             <div class="mb-2">
                                 <label class="form-label small mb-1">Hydration (Woda): <strong id="hydration-val">0</strong> / 100</label>
                                 <div class="progress" style="height: 18px;">
@@ -205,6 +218,7 @@
                                 </div>
                             </div>
 
+                            <!-- Pasek 3: Szczęście (kolor niebieski: bg-primary) -->
                             <div class="mb-2">
                                 <label class="form-label small mb-1">Happiness (Szczescie): <strong id="happiness-val">0</strong> / 100</label>
                                 <div class="progress" style="height: 18px;">
@@ -212,6 +226,7 @@
                                 </div>
                             </div>
 
+                            <!-- Pasek 4: Energia (kolor zielony: bg-success) -->
                             <div class="mb-2">
                                 <label class="form-label small mb-1">Energy (Energia): <strong id="energy-val">0</strong> / 100</label>
                                 <div class="progress" style="height: 18px;">
@@ -219,6 +234,7 @@
                                 </div>
                             </div>
 
+                            <!-- Pasek 5: Ogólny nastrój (kolor szary: bg-secondary) + opis tekstowy z ESP32 -->
                             <div class="mb-3">
                                 <label class="form-label small mb-1">
                                     Overall Mood (Nastroj): <strong id="mood-val">0</strong> / 100
@@ -576,7 +592,7 @@
                     espBadge.className = "badge bg-secondary";
                 }
 
-                // Paski postępu (0-100%)
+                // Dynamiczna aktualizacja pasków postępu (zmiana szerokości CSS 'style.width' w procentach 0-100%)
                 document.getElementById("hunger-val").textContent = pet.hunger;
                 document.getElementById("hunger-bar").style.width = pet.hunger + "%";
 
@@ -697,20 +713,23 @@
             PLAY:      ["epd_bitmap_ekran_zabawa1", "epd_bitmap_ekran_zabawa2", "epd_bitmap_ekran_zabawa3", "epd_bitmap_ekran_zabawa4"]
         };
 
+        // Rysowanie pojedynczej bitmapy 128x64 piksel po pikselu na elemencie <canvas> (2x powiększenie = 256x128)
+        // Każdy bajt z bitmaps.js przechowuje 8 kolejnych pikseli poziomych (1 = zapalony biały piksel, 0 = czarne tło)
         function drawBitmap128x64(ctx, bitmap) {
             if (!bitmap) return false;
-            ctx.fillStyle = "#e5e7eb";
+            ctx.fillStyle = "#e5e7eb"; // kolor "zapalonych" pikseli OLED
             for (let y = 0; y < 64; y++) {
                 for (let x = 0; x < 128; x++) {
-                    const byte = bitmap[y * 16 + (x >> 3)];
-                    if (byte & (0x80 >> (x & 7))) {
-                        ctx.fillRect(x * 2, y * 2, 2, 2);
+                    const byte = bitmap[y * 16 + (x >> 3)]; // 16 bajtów na jeden wiersz (128 / 8 = 16)
+                    if (byte & (0x80 >> (x & 7))) {         // sprawdzenie konkretnego bitu (od lewej, MSB first)
+                        ctx.fillRect(x * 2, y * 2, 2, 2);   // narysowanie kwadratu 2x2 px na canvasie
                     }
                 }
             }
             return true;
         }
 
+        // Główna funkcja odświeżająca ekranik <canvas> co 150ms (wybiera klatkę: spanie, mruganie albo 4-klatkową animację akcji)
         function drawPetScreen() {
             const canvas = document.getElementById("pet-canvas");
             if (!canvas) return;
