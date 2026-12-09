@@ -1,3 +1,9 @@
+# ==============================================================================
+# SEKCJA 1: IMPORTY I KONFIGURACJA SERWERA FASTAPI (CORS + BAZA DANYCH)
+# Inicjalizuje aplikację webową FastAPI, ustawia nazwę pliku bazy SQLite oraz
+# włącza CORS, aby urządzenia w sieci lokalnej (ESP32, telefon, laptop) mogły
+# swobodnie łączyć się z API.
+# ==============================================================================
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,11 +15,9 @@ import hmac
 import os
 from datetime import datetime
 
-# Inicjalizacja frameworka serwera webowego (Week 3)
 app = FastAPI(title="Virtual Pet Companion API")
 DB_NAME = "tamagotchi.db"
 
-# Pozwalamy na połączenia z sieci lokalnej (np. telefon, laptop, ESP32)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -22,9 +26,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# --- Bezpieczne hashowanie haseł z solą (PBKDF2-HMAC-SHA256) ---
+
+# ==============================================================================
+# SEKCJA 2: BEZPIECZEŃSTWO — HASHOWANIE HASEŁ Z SOLĄ (PBKDF2-HMAC-SHA256)
+# Odpowiada za bezpieczne przechowywanie haseł użytkowników. Każde hasło dostaje
+# unikalną, losową 16-bajtową sól i jest hashowane 100 000 razy algorytmem SHA-256.
+# Weryfikacja używa hmac.compare_digest (ochrona przed atakami czasowymi).
+# ==============================================================================
 def hash_password(password: str, salt_hex: Optional[str] = None) -> tuple[str, str]:
-    """Tworzy losową sól (jeśli nie podano) i zwraca (salt_hex, hash_hex)."""
+    """Tworzy losową sól (jeśli nie podano) i zwraca krotkę (salt_hex, hash_hex)."""
     if salt_hex is None:
         salt_bytes = os.urandom(16)
         salt_hex = salt_bytes.hex()
@@ -40,8 +50,14 @@ def verify_password(password: str, salt_hex: str, stored_hash_hex: str) -> bool:
     return hmac.compare_digest(computed_hash, stored_hash_hex)
 
 
-# --- Parsowanie, walidacja zakresu 0-100 oraz wyliczanie kondycji (dopasowane do ESP32) ---
+# ==============================================================================
+# SEKCJA 3: LOGIKA BIZNESOWA ZWIERZAKA (WALIDACJA 0-100, NASTRÓJ, KONDYCJA)
+# Pilnuje, aby wszystkie statystyki mieściły się w zakresie 0-100, wylicza
+# ogólny nastrój (wzór identyczny jak na ESP32) oraz określa stan zwierzaka
+# (CRITICAL, STARVING, THIRSTY, SLEEPING, SAD, HAPPY, NORMAL).
+# ==============================================================================
 def clamp_stat(value: int) -> int:
+    """Przycina pojedynczą statystykę do bezpiecznego przedziału 0-100."""
     return max(0, min(100, int(value)))
 
 
@@ -59,7 +75,8 @@ def calculate_condition(
     is_sleeping: bool = False,
 ) -> str:
     """
-    Wylicza ogólny stan zwierzaka zgodnie z logiką ESP32 (gdzie 100 = super/pełny, 0 = pusto/krytycznie).
+    Wylicza ogólny stan zwierzaka zgodnie z logiką ESP32
+    (gdzie 100 = najedzony/pełny/super, 0 = pusto/krytycznie).
     """
     if mood < 20 or hunger <= 15 or hydration <= 15 or energy <= 10:
         return "CRITICAL"
@@ -77,7 +94,14 @@ def calculate_condition(
         return "NORMAL"
 
 
-# --- Połączenie z bazą danych i definicja schematu (Week 3 - 10) ---
+# ==============================================================================
+# SEKCJA 4: BAZA DANYCH SQLITE — SCHEMAT TABEL I AUTOMATYCZNE MIGRACJE
+# Tworzy przy starcie serwera 4 tabele:
+#   1. pet_stats     - aktualny stan zwierzaka, liczniki i odczyty czujników ESP32
+#   2. event_logs    - historia wszystkich zmian i akcji opieki
+#   3. command_queue - kolejka zdalnych komend z WWW dla ESP32 (PENDING/EXECUTED)
+#   4. users         - konta użytkowników z hashem hasła i solą (domyślnie admin/123)
+# ==============================================================================
 def init_db():
     conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
@@ -214,11 +238,15 @@ def init_db():
     conn.close()
 
 
-# Uruchomienie bazy przy starcie serwera
+# Uruchomienie inicjalizacji bazy przy starcie serwera
 init_db()
 
 
-# --- Modele zapytań JSON (Pydantic) ---
+# ==============================================================================
+# SEKCJA 5: MODELE ZAPYTAŃ JSON (PYDANTIC) I FUNKCJE POMOCNICZE API
+# Definiuje dokładną strukturę danych JSON przyjmowanych przez endpointy POST
+# oraz funkcje sprawdzające status ONLINE/OFFLINE ESP32 i formatujące odpowiedź.
+# ==============================================================================
 class PetUpdateRequest(BaseModel):
     # Pola dopasowane do ESP32 (main.cpp)
     hunger: Optional[int] = None        # glod (0-100, 100 = najedzony)
@@ -259,12 +287,12 @@ class AccountUpdateRequest(BaseModel):
     new_password: Optional[str] = None
 
 
-# Lista wspieranych akcji opieki (dokładnie jak w menu ESP32!)
+# Lista wspieranych akcji opieki (dokładnie jak w menu ESP32)
 SUPPORTED_COMMANDS = ["FEED", "WATER", "PLAY", "SLEEP", "ICE_CREAM", "HOT_TEA"]
 
 
 def check_esp32_online(last_updated_iso: str, timeout_seconds: int = 20) -> bool:
-    """Sprawdza, czy ESP32 wysłało aktualizację w ciągu ostatnich 20 sekund (Week 9)."""
+    """Sprawdza, czy ESP32 wysłało aktualizację w ciągu ostatnich 20 sekund."""
     try:
         last_dt = datetime.fromisoformat(last_updated_iso)
         return (datetime.now() - last_dt).total_seconds() <= timeout_seconds
@@ -273,7 +301,7 @@ def check_esp32_online(last_updated_iso: str, timeout_seconds: int = 20) -> bool
 
 
 def format_pet_response(row: sqlite3.Row) -> dict:
-    """Konwertuje wiersz z tabeli pet_stats na spójny słownik JSON."""
+    """Konwertuje wiersz z tabeli pet_stats na spójny słownik JSON dla frontendu i ESP32."""
     data = dict(row)
     hunger = clamp_stat(data.get("hunger", 100))
     hydration = clamp_stat(data.get("hydration", 100))
@@ -307,13 +335,26 @@ def format_pet_response(row: sqlite3.Row) -> dict:
     }
 
 
-# --- Widok głównego dashboardu webowego ---
+# ==============================================================================
+# SEKCJA 6: SERWOWANIE PLIKÓW FRONTENDOWYCH (HTML + BITMAPY OLED Z ESP32)
+# Udostępnia główny widok dashboardu (index.html) oraz plik z 22 oryginalnymi
+# bitmapami 128x64 z płytki ESP32 (bitmaps.js) do rysowania animacji na canvasie.
+# ==============================================================================
 @app.get("/")
 def serve_dashboard():
     return FileResponse("index.html")
 
 
-# --- Endpointy REST API do odczytu i aktualizacji stanu ---
+@app.get("/bitmaps.js")
+def serve_bitmaps():
+    return FileResponse("bitmaps.js", media_type="application/javascript")
+
+
+# ==============================================================================
+# SEKCJA 7: ENDPOINTY REST API — ODCZYT, AKTUALIZACJA I SYNCHRONIZACJA Z ESP32
+# Obsługuje odczyt aktualnego stanu (/api/pet), zapisywanie raportów (/api/pet/update),
+# dwukierunkową synchronizację z mikrokontrolerem (/api/esp32/sync) oraz historię (/api/logs).
+# ==============================================================================
 @app.get("/api/pet")
 def get_pet_state():
     """Endpoint GET do odczytu aktualnych statystyk zwierzaka i czujników."""
@@ -426,7 +467,7 @@ def _apply_pet_update(update: PetUpdateRequest, fetch_pending_commands: bool = F
         "pet_stats": updated_pet,
     }
     if fetch_pending_commands:
-        # Format "|FEED|PLAY|" ułatwia parsowanie na ESP32 bez zewnętrznej biblioteki ArduinoJson!
+        # Format "|FEED|PLAY|" ułatwia parsowanie na ESP32 bez zewnętrznej biblioteki ArduinoJson
         response_payload["commands"] = commands
         response_payload["commands_str"] = ("|" + "|".join(commands) + "|") if commands else ""
 
@@ -443,7 +484,7 @@ def update_pet_state(update: PetUpdateRequest):
 def sync_esp32(update: PetUpdateRequest):
     """
     Jeden prosty endpoint dwukierunkowej synchronizacji dla fizycznego ESP32:
-    ESP32 wysyła aktualne statystyki i czujniki, a w odpowiedzi od razu dostaje oczekujące komendy z WWW!
+    ESP32 wysyła aktualne statystyki i czujniki, a w odpowiedzi od razu dostaje oczekujące komendy z WWW.
     """
     return _apply_pet_update(update, fetch_pending_commands=True)
 
@@ -460,7 +501,11 @@ def get_event_logs():
     return {"event_logs": logs}
 
 
-# --- Kolejkowanie akcji opieki z dashboardu dla ESP32 ---
+# ==============================================================================
+# SEKCJA 8: KOLEJKA ZDALNYCH KOMEND OPIEKI (WWW -> BAZA -> ESP32)
+# Umożliwia kolejkowanie akcji z dashboardu (FEED, WATER, PLAY, SLEEP, ICE_CREAM,
+# HOT_TEA), podgląd oczekujących komend oraz ich odbiór przez klienta ESP32.
+# ==============================================================================
 @app.post("/api/commands")
 def queue_care_command(req: CommandRequest):
     """Dodaje akcję z dashboardu WWW (FEED, WATER, PLAY, SLEEP, ICE_CREAM, HOT_TEA) do kolejki."""
@@ -521,7 +566,12 @@ def fetch_commands_for_client():
     }
 
 
-# --- Logowanie, Rejestracja i Edycja Konta (hasło hashowane z solą PBKDF2-SHA256) ---
+# ==============================================================================
+# SEKCJA 9: AUTORYZACJA UŻYTKOWNIKÓW, EDYCJA KONTA I PERSONALIZACJA ZWIERZAKA
+# Obsługuje logowanie (/api/login), rejestrację (/api/register), bezpieczną
+# edycję loginu/hasła z rotacją soli (/api/account/update) oraz zmianę imienia
+# zwierzaka (/api/pet/rename).
+# ==============================================================================
 @app.post("/api/login")
 def login_user(auth: AuthRequest):
     """Logowanie użytkownika z weryfikacją hasła (PBKDF2-SHA256 + sól)."""

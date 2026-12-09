@@ -1,3 +1,8 @@
+# ==============================================================================
+# SEKCJA 1: KONFIGURACJA SYMULATORA ESP32 I PAMIĘĆ RAM ZWIERZAKA
+# Definiuje adres endpointu synchronizacji (/api/esp32/sync), interwał tykania
+# zegara (5s) oraz lokalny słownik statystyk udający pamięć RAM płytki ESP32.
+# ==============================================================================
 import time
 import requests
 
@@ -25,6 +30,11 @@ local_pet = {
 }
 
 
+# ==============================================================================
+# SEKCJA 2: LOGIKA OBLICZEŃ I WYKONYWANIA ZDALNYCH KOMEND Z DASHBOARDU WWW
+# Przelicza ogólny nastrój (ten sam wzór co na ESP32) oraz realizuje akcje
+# odebrane z kolejki serwera (FEED, WATER, PLAY, SLEEP, ICE_CREAM, HOT_TEA).
+# ==============================================================================
 def recalc_mood():
     """Ten sam wzór co na ESP32: (glod + nawodnienie + energia + szczescie * 2) // 5."""
     return (
@@ -66,6 +76,11 @@ def apply_remote_command(cmd: str) -> str:
     return f"ESP32_EXECUTED_{cmd}"
 
 
+# ==============================================================================
+# SEKCJA 3: KOMUNIKACJA HTTP Z SERWEREM I GŁÓWNA PĘTLA ZEGARA BIOLOGICZNEGO
+# Co 5 sekund symuluje upływ czasu (spadek statystyk lub regenerację energii
+# podczas snu), wysyła raport na /api/esp32/sync i wykonuje odebrane komendy.
+# ==============================================================================
 def send_sync(action: str = "ESP32_CLOCK_DECAY"):
     payload = {
         **local_pet,
